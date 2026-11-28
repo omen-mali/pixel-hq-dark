@@ -37,14 +37,12 @@
   },
   "groups": {
     "scene": {
-      "_comment": "The office room and the floor-card tiles: walls, floor, furniture, rack, board and window frames. Colors are upstream's (catppuccin) values. Each preset scales their HLS saturation and lightness. Sky, screen contents, pets, clock hands, the train and the helper bot's visor are left out on purpose. #585e82 and #2b2f45 are shared by the chairs and the helper bots, so the bots darken with them.",
+      "_comment": "The office room and the floor-card tiles: walls, floor, the corner code desk and monitor, rack, board and window frames. Colors are upstream's (catppuccin) values. Each preset scales their HLS saturation and lightness. Sky, screen contents, pets, clock hands, the train and the helper bot's visor are left out on purpose. The pets' chairs and desks are the furniture group.",
       "files": ["mods/company-agents/scene.js", "mods/company-agents/main.js", "mods/company-spaces/main.js"],
       "colors": {
         "wall": ["#262a42", "#161827", "#2c3150", "#363c5f", "#2a2f52", "#20243d"],
         "floor": ["#242843", "#1c1f36", "#0d0f1a", "#171a2c"],
-        "furniture": ["#2a2e4a", "#1c2038", "#2a2f4f", "#0a0c1a", "#3a3f66", "#4a5090", "#1c1e2c", "#4d5273", "#3c4054",
-                      "#474c66", "#363a4f", "#32364b", "#585e82", "#2b2f45", "#14172a", "#454a68", "#3b3f5a", "#262a40",
-                      "#2e3250", "#323650"],
+        "code desk": ["#2a2e4a", "#1c2038", "#2a2f4f", "#0a0c1a", "#3a3f66", "#4a5090", "#2e3250"],
         "rack": ["#1a1f3d", "#12152c", "#2c3366", "#0a0d26", "#3a4180", "#10132a", "#252b52", "#0f1226", "#323a70"],
         "board": ["#2a2e48"],
         "frames": ["#0c0e1c"]
@@ -56,8 +54,38 @@
         "tinted": {"saturation": 0.5, "lightness": 0.6}
       },
       "overrides": {
-        "neutral": {"#242843": "#1d1d20", "#2e3250": "#222225"},
+        "neutral": {"#242843": "#1d1d20"},
         "tinted": {"#0c0e1c": "#090a0e", "#12152c": "#0e0f16"}
+      }
+    },
+    "chair": {
+      "_comment": "The chairs the pets sit on, in the office and the floor-card tiles: close to upstream's lightness, so Hermes' charcoal herald and the penguin's dark coat stand out from them as they did upstream; slightly lighter than the desk front. #585e82 and #2b2f45 are shared with the helper bots.",
+      "files": ["mods/company-agents/main.js", "mods/company-spaces/main.js"],
+      "colors": {
+        "chair": ["#1c1e2c", "#4d5273", "#3c4054", "#474c66", "#363a4f", "#32364b", "#585e82", "#2b2f45", "#14172a"]
+      },
+      "presets": {
+        "catppuccin": {"saturation": 1, "lightness": 1},
+        "neutral": {"saturation": 0.15, "lightness": 0.9},
+        "oled": {"saturation": 0.1, "lightness": 0.9},
+        "tinted": {"saturation": 0.5, "lightness": 0.9}
+      }
+    },
+    "desk": {
+      "_comment": "The front of the pets' desks (lip, panel, drawer handle) and the empty-desk glow on the floor-card tiles. The periwinkle desktop is lighter than the room range and stays as upstream drew it.",
+      "files": ["mods/company-agents/main.js", "mods/company-spaces/main.js"],
+      "colors": {
+        "desk": ["#454a68", "#3b3f5a", "#262a40", "#323650"]
+      },
+      "presets": {
+        "catppuccin": {"saturation": 1, "lightness": 1},
+        "neutral": {"saturation": 0.15, "lightness": 0.74},
+        "oled": {"saturation": 0.1, "lightness": 0.74},
+        "tinted": {"saturation": 0.5, "lightness": 0.74}
+      },
+      "overrides": {
+        "neutral": {"#262a40": "#242426"},
+        "tinted": {"#262a40": "#20222a"}
       }
     }
   }
