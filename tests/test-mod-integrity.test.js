@@ -116,9 +116,12 @@ const BANNED_GPUI_METHODS = {
   onMouseDown: "on_mouse_down",
 };
 
+const TRANSPARENT_BACKGROUND = /(?:\.bg|\bpix)\s*\(\s*(?:(?:[^(),;{}]|\([^()]*\))*?[?:]\s*)?(["'`])transparent\1\s*(?=[:,)])/g;
+
 for (const file of jsFiles) {
   const rel = path.relative(REPO_ROOT, file);
-  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const content = fs.readFileSync(file, "utf8");
+  const lines = content.split("\n");
   lines.forEach((line, idx) => {
     const lineNum = idx + 1;
     // Look for method calls: .methodName(
@@ -129,8 +132,14 @@ for (const file of jsFiles) {
       }
     }
   });
+
+  for (const match of content.matchAll(TRANSPARENT_BACKGROUND)) {
+    const literalIndex = match.index + match[0].lastIndexOf(match[1] + "transparent");
+    const lineNum = content.slice(0, literalIndex).split("\n").length;
+    logError(rel, lineNum, 'GPUI does not support "transparent" as a background color. Use "#00000000" instead.');
+  }
 }
-logPass(`Scanned ${jsFiles.length} JS files for GPUI element method naming`);
+logPass(`Scanned ${jsFiles.length} JS files for GPUI element method names and unsupported background colors`);
 
 // -------------------------------------------------------------
 // Check 3: Asset References
