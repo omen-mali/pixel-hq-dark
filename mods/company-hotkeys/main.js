@@ -225,7 +225,7 @@ export default class CompanyHotkeys extends View {
                 .id(`hotkey-cat-${catIdx}`)
                 .p(6)
                 .gap(5)
-                .bg("#14141e")
+                .bg("#161617")
                 .border_1()
                 .border_color("#151515")
                 .child(
@@ -261,7 +261,7 @@ export default class CompanyHotkeys extends View {
                           .border_color("#151515")
                           .items_center()
                           .justify_between()
-                          .hover((s) => s.bg("#222334").border_color("#3b3e5b"))
+                          .hover((s) => s.bg("#252628").border_color("#414246"))
                           .child(
                             v_flex()
                               .flex_1()

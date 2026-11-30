@@ -1063,7 +1063,7 @@ shift
                       )
                       .when(!isCurrentOsTab, (el) =>
                         el
-                          .bg("#24273a")
+                          .bg("#29292c")
                           .border_1()
                           .border_color("#1e1e1e")
                           .text_color(t.dim)
@@ -1431,9 +1431,9 @@ shift
         v_flex()
           .w_full()
           .p(8)
-          .bg("#0a0e14")
+          .bg("#0d0d0e")
           .border_1()
-          .border_color("#24273a")
+          .border_color("#29292c")
           .gap(6)
           .child(
             h_flex()
