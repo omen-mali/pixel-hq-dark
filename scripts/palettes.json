@@ -87,6 +87,24 @@
         "neutral": {"#262a40": "#242426"},
         "tinted": {"#262a40": "#20222a"}
       }
+    },
+    "popups": {
+      "_comment": "Fixed-color surfaces of the popups and overlays: the MusicBox, the Hotkeys sheet, the Floor Switcher, and the office's list rows, +N helper chip, desk name pill and empty-floor messages. They are already dark UI surfaces, so the presets mostly take the blue out and keep their lightness.",
+      "files": ["mods/company-music/main.js", "mods/company-hotkeys/main.js", "mods/company-switcher/main.js", "mods/company-agents/main.js"],
+      "colors": {
+        "background": ["#0a0e14", "#0d0e15", "#14141e"],
+        "raised": ["#24273a", "#222334", "#2a2b3d", "#2e3146", "#3b3e5b"],
+        "overlay": ["#10121c", "#0f111a"]
+      },
+      "presets": {
+        "catppuccin": {"saturation": 1, "lightness": 1},
+        "neutral": {"saturation": 0.15, "lightness": 0.9},
+        "oled": {"saturation": 0.1, "lightness": 0.7},
+        "tinted": {"saturation": 0.5, "lightness": 0.9}
+      },
+      "overrides": {
+        "neutral": {"#10121c": "#131314", "#0f111a": "#111213"}
+      }
     }
   }
 }
