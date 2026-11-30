@@ -237,7 +237,7 @@ export default class CompanySwitcher extends View {
               .px(8)
               .gap(8)
               .items_center()
-              .bg("#0d0e15")
+              .bg("#0f0f10")
               .border_1()
               .border_color("#1e1e1e")
               .child(div().font_family(MONO).font_bold().text_size(13).text_color("#89b4fa").child(">"))
@@ -273,10 +273,10 @@ export default class CompanySwitcher extends View {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .bg(isSel ? "#2a2b3d" : on ? "#0e0e0e" : "#14141e")
+                    .bg(isSel ? "#2d2d30" : on ? "#0e0e0e" : "#161617")
                     .border_1()
                     .border_color(isSel ? "#89b4fa" : on ? "#2c2c2c" : "#151515")
-                    .hover((st) => st.bg("#2e3146"))
+                    .hover((st) => st.bg("#333336"))
                     .on_click(() => {
                       run("space.select", { id: s.id });
                       closeOverlay(props()?.overlay);
