@@ -46,16 +46,17 @@ Ask your agent: "Read ~/.config/herdr-app/AGENTS.md, then put my Pixel HQ back t
 
 ## For the maintainer: announcing a release
 
-Tag the commit you want to ship and push that tag.
+To ship a new version, use the web form under GitHub Actions:
 
-```sh
-git fetch origin main
-git tag v1.8.7 origin/main
-git push origin v1.8.7
-```
+Under **Actions → create & publish release**, click **Run workflow**:
+- **tag**: Leave blank to automatically bump the latest version tag (`patch`, `minor`, or `major`), or specify an explicit version (e.g. `v1.8.11`).
+- **bump_type**: Pick `patch`, `minor`, or `major` when `tag` is blank.
+- **changelog_source**:
+  - `gemini`: Summarizes pull requests using Gemini 3.5 Flash-Lite into categorized, plain-English release notes with contributor credits and PR links.
+  - `github`: Uses GitHub's raw auto-generated release notes.
+  - `manual`: Uses your custom release notes directly.
+- **custom_notes**: Optional header note (when using `gemini` or `github`), or full changelog (when using `manual`).
+- **urgent**: Toggle on to mark with an `[urgent]` banner for high-priority updates.
+- **draft**: Checked by default to create a draft release, giving you a direct link to review and edit the generated notes in GitHub's release editor before publishing. Uncheck to publish and tag immediately.
 
-Set `GEMINI_API_KEY` once under **Settings → Secrets and variables → Actions** to enable plain-English release notes. When you push a version tag from `main`, the draft workflow uses GitHub's generated notes and public PR descriptions to group related changes with Gemini 3.5 Flash-Lite. It adds verified contributor credits and PR links. If Gemini is unavailable, the draft uses GitHub's original notes.
-
-Open the draft in **Releases**, review the description, and click **Publish release**. Put `[urgent]` on the first line of the description for an urgent update notice. The draft workflow leaves existing releases alone.
-
-Pixel HQ takes the version from the published release tag, downloads that commit, and shows the release description in **Changelog**. The first eligible stable release on `main` also updates the legacy announcement file once so older updaters can find the migration.
+Set `GEMINI_API_KEY` once under **Settings → Secrets and variables → Actions** to enable plain-English release notes. Pixel HQ takes the version from the published release tag, downloads that commit, and shows the release description in **Changelog**.
