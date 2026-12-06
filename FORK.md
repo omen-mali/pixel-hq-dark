@@ -104,6 +104,7 @@ so reusing upstream's number after a merge does not collide inside this repo.
 ## Known upstream test failures
 
 `tests/test-music-player.test.py` test 4 (strict PID check) fails on untouched upstream code on macOS, but not
-because of the fork: it treats `sleep 10 ffplay mpv` as a player.
+because of the fork: it treats `sleep 10 ffplay mpv` as a player
+([bnhan2710/pixel-hq#71](https://github.com/bnhan2710/pixel-hq/issues/71)).
 
 `run-all.sh` stops at the first failure, so run the suites after the music player test by hand until this is fixed.
