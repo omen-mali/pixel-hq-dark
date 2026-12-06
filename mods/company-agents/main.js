@@ -2174,7 +2174,7 @@ export default class Agents extends View {
         .border_1()
         .border_color(allSpaces ? "#89b4fa" : "#00000000")
         .bg(allSpaces ? "#89b4fa22" : "#00000000")
-        .hover((s) => s.bg(allSpaces ? "#89b4fa33" : "#313244"))
+        .hover((s) => s.bg(allSpaces ? "#89b4fa33" : "#1e1e1e"))
         .tooltip(tip)
         .on_click(toggleAllSpaces)
         .child(div().relative().w(iconSize).h(iconSize).flex_none().children(
