@@ -133,10 +133,28 @@ function vitalsBars(t, ctx, id, width) {
 // platform (the former lsof-based path needed sh and Unix).
 const homeDir = () => process.env.HOME ?? process.env.USERPROFILE ?? "";
 const agyHome = () => process.env.AGY_HOME ?? `${homeDir()}/.gemini/antigravity-cli`;
+const AGY_NAME = /^(antigravity|agy)(-cli)?$/;
+const hasIdentity = (value, pattern) => {
+  if (!Array.isArray(value)) return pattern.test(String(value).trim().toLowerCase().replace(/[\s_]+/g, "-"));
+  const command = String(value[0] ?? "").trim().toLowerCase().split(/[\\/]/).pop().replace(/\.(js|mjs|cjs|py|exe|cmd)$/, "");
+  if (pattern.test(command)) return true;
+  return value.some((arg, argIndex) => String(arg).trim().split(/\s+/).some((piece, pieceIndex) => {
+    const token = piece.toLowerCase();
+    // Extensionless "-cli" paths outside the command position may be data directories.
+    const isCommand = argIndex === 0 && pieceIndex === 0;
+    if (!isCommand && /[\\/]/.test(token) && /-cli$/.test(token)) return false;
+    const name = token.split(/[\\/]/).pop().replace(/\.(js|mjs|cjs|py|exe|cmd)$/, "");
+    return pattern.test(name);
+  }));
+};
+const GEMINI_NAME = /^gemini(-cli)?$/;
+const hasGeminiIdentity = (value) => hasIdentity(value, GEMINI_NAME) || (Array.isArray(value) && value.some((arg) => String(arg).split(/\s+/).some((token) =>
+  /^@google\/gemini-cli$/i.test(token) || /(^|[\\/])@google[\\/]gemini-cli[\\/].*\.(js|mjs|cjs)$/i.test(token)
+)));
 const progOf = (a) => {
   const fg = a?.foreground;
-  const fgArgv = Array.isArray(fg?.argv) ? fg.argv.join(" ") : "";
-  const argv = Array.isArray(a?.argv) ? a.argv.join(" ") : "";
+  const fgArgv = Array.isArray(fg?.argv) ? fg.argv : [];
+  const argv = Array.isArray(a?.argv) ? a.argv : [];
   const pool = [
     a?.program?.key,
     a?.program?.name,
@@ -155,14 +173,16 @@ const progOf = (a) => {
   ];
   for (const item of pool) {
     if (!item) continue;
-    const s = String(item).toLowerCase();
+    const s = (Array.isArray(item) ? item.join(" ") : String(item)).toLowerCase();
     // Hermes first: it can run on a Claude or Codex model, and its argv may name one.
     if (/hermes/.test(s)) return "hermes";
     if (/claude/.test(s)) return "claude";
-    if (/antigravity|agy/.test(s)) return "antigravity";
+    if (hasIdentity(item, AGY_NAME)) return "antigravity";
     if (/opencode/.test(s)) return "opencode";
     if (/codex/.test(s)) return "codex";
   }
+  // Existing families keep precedence across every field, including model labels.
+  if (pool.some((item) => item && hasGeminiIdentity(item))) return "gemini";
   return String(a?.program?.key ?? a?.program?.name ?? a?.agent ?? fg?.name ?? a?.name ?? a?.title ?? "");
 };
 
@@ -320,6 +340,12 @@ export default class Agents extends View {
       cx.spawn(async (cx) => {
         this.installedRelease = await readInstalledRelease();
         cx.notify();
+      });
+      // Opened by the status bar's update pill. Writing main.js reloads this module and
+      // re-runs init, so pick up an interrupted install instead of starting over.
+      if (props()?.update) cx.spawn(async (cx) => {
+        if (shared("pixel-hq.updating")) await restorePixelHqUpdate(cx);
+        else if (shared("pixel-hq.new-version")) await executePixelHqUpdate(cx);
       });
       return;
     }
@@ -876,7 +902,7 @@ export default class Agents extends View {
           continue;
         }
       }
-      for (const a of agents().filter((x) => /antigravity|agy/.test(progOf(x).toLowerCase()))) {
+      for (const a of agents().filter((x) => progOf(x) === "antigravity")) {
         try {
           const sp = spaces().find((s) => s.id === a.space || (a.space && s.id.endsWith("/" + a.space)));
           const machine = (typeof a.address === "string" && a.address.includes("/")) ? a.address.split("/")[0] : sp?.machine;
@@ -1251,11 +1277,12 @@ export default class Agents extends View {
     cx.notify();
   }
 
-  nudge(a, cx) {
+  nudge(a, cx, otherSpace = false) {
     const now = Date.now();
     this.hint = { addr: a.address, text: "nudged! ⚡", until: now + 3500 };
     this.nudged.set(a.address, now + 3000);
-    run("pane.focus", { pane: a.pane });
+    if (otherSpace) run("agent.focus", { terminal: a.address });
+    else run("pane.focus", { pane: a.pane });
     cx.notify();
   }
 
@@ -1569,8 +1596,12 @@ export default class Agents extends View {
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => a.pinned || !nested.has(a.address));
-    // Each floor is its own office: only the agents of the shown space sit here.
-    const activeId = spaces().find((x) => x.active)?.id;
+    // Each floor is its own office: only the agents of the shown space sit here,
+    // unless the user toggles All Spaces in the header or the layout passes { "allSpaces": true }.
+    const allSpacesPref = shared("pixel-hq.allSpaces");
+    const allSpaces = typeof allSpacesPref === "boolean" ? allSpacesPref : props()?.allSpaces === true;
+    const toggleAllSpaces = () => setShared("pixel-hq.allSpaces", !allSpaces);
+    const activeId = allSpaces ? null : spaces().find((x) => x.active)?.id;
     const settledFloor = activeId ? (settledBySpace.get(activeId) ?? 0) : settledCount;
     if (activeId) list = list.filter((a) => a.space === activeId);
     const tabCounts = new Map();
@@ -1641,7 +1672,7 @@ export default class Agents extends View {
       const labels = k.labels ?? {};
       const prog = progOf(k).toLowerCase();
       const isClaude = /claude/.test(prog);
-      const isAgy = /antigravity|agy/.test(prog);
+      const isAgy = prog === "antigravity";
       const isCodex = /codex/.test(prog);
       const own = isClaude ? labels["claude.context"] ?? labels["agent.context"] : (isAgy ? labels["agy.context"] ?? labels["agent.context"] : (isCodex ? labels["codex.context"] ?? labels["agent.context"] : labels["agent.context"]));
       const model = isClaude ? (labels["claude.model"] || labels["agent.model"] || null) : (labels["agent.model"] || labels["agy.model"] || labels["codex.model"] || null);
@@ -1812,8 +1843,10 @@ export default class Agents extends View {
       this.drag = null;
       if (!d.moved) {
         const clicked = list.find((x) => x.address === d.addr);
+        const otherSpace = Boolean(allSpaces && clicked && clicked.space !== focused()?.space);
         const isLongIdle = clicked?.status === "idle" && this.waitOf(clicked.address, clicked.status, now) >= IDLE_SNOOZE;
-        if (isLongIdle) this.nudge(clicked, cx);
+        if (isLongIdle) this.nudge(clicked, cx, otherSpace);
+        else if (otherSpace) run("agent.focus", { terminal: clicked.address });
         else run("pane.focus", { pane: d.pane });
       } else { this.gridDrop?.(d.addr); localStorage.setItem("petpos", JSON.stringify(this.petpos)); }
       cx.notify();
@@ -2025,7 +2058,7 @@ export default class Agents extends View {
         })
         .on_mouse_up("left", (_e, cx) => endDrag(cx))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openFigures(a.space_name); })
-        .tooltip(`${a.program?.name ?? ""} · ${isUrge ? `idle for ${duration(waited)} · click to focus` : isSnooze ? `snoozing (${duration(waited)}) · click to focus` : a.status} · ${text}${branch ? ` · ${branch}` : ""}${clTip ? ` · ${clTip}` : ""}${ctx ? ` · ${vitalsTip(ctx)}` : ""}${act.interns.length ? ` · ${act.interns.length} sub-agent${act.interns.length > 1 ? "s" : ""}` : ""}${act.jobs ? ` · ${act.jobs} shell job${act.jobs > 1 ? "s" : ""}${act.long ? ` (${act.long} over a minute)` : ""}` : ""} · drag to move`)
+        .tooltip(`${a.program?.name ?? ""} · ${isUrge ? `idle for ${duration(waited)} · click to focus` : isSnooze ? `snoozing (${duration(waited)}) · click to focus` : a.status} · ${text}${allSpaces && a.space_name && text !== a.space_name ? ` [${a.space_name}]` : ""}${branch ? ` · ${branch}` : ""}${clTip ? ` · ${clTip}` : ""}${ctx ? ` · ${vitalsTip(ctx)}` : ""}${act.interns.length ? ` · ${act.interns.length} sub-agent${act.interns.length > 1 ? "s" : ""}` : ""}${act.jobs ? ` · ${act.jobs} shell job${act.jobs > 1 ? "s" : ""}${act.long ? ` (${act.long} over a minute)` : ""}` : ""} · drag to move`)
         .child(seat)
         .child(div().mt(6).max_w(Math.max(petW + 22, cellW - 4)).px(5).h(15).flex().items_center()
           .bg(this.hint?.addr === a.address ? "#cba6f7" : cl ? (cl.kind === "file" ? "#ff5370" : "#f9b84a") : a.focused || (q && hitOf(a)) ? "#f9e2af" : hot ? "#f38ba8" : isUrge ? "#fab387" : isSnooze ? "#2c2c2c" : "#111213cc")
@@ -2069,7 +2102,7 @@ export default class Agents extends View {
           const q = contextOf.get(k.address)?.quota;
           if (q == null || k.state !== "live") return [];
           const fam = progOf(k).toLowerCase(), reset = Number(k.labels?.["claude.quota_reset"]);
-          return [{ q, who: /claude/.test(fam) ? "CLAUDE" : /codex/.test(fam) ? "CODEX" : /agy|antigravity/.test(fam) ? "AGY" : fam.toUpperCase(), reset: reset > 0 ? reset * 1000 : null }];
+          return [{ q, who: /claude/.test(fam) ? "CLAUDE" : /codex/.test(fam) ? "CODEX" : fam === "antigravity" ? "AGY" : fam.toUpperCase(), reset: reset > 0 ? reset * 1000 : null }];
         }).sort((x, y) => x.q - y.q),
         hot: everyone.flatMap((a) => { const p = contextOf.get(a.address)?.pct; return p != null && p >= 80 ? [{ who: String(a.space_name || a.program?.name || "").toUpperCase(), p, addr: a.address }] : []; })
           .sort((x, y) => y.p - x.p),
@@ -2151,6 +2184,30 @@ export default class Agents extends View {
     const magnifier = (c) => div().relative().w(15).h(15).flex_none().children(MAG.map(([x, y, w, h]) => div().absolute().left(x * 1.5).top(y * 1.5).w(w * 1.5).h(h * 1.5).bg(c)));
     const corgi = image("mods/company-brand/logo.png").size(24).flex_none();
     const mono = "JetBrains Mono";
+    const allSpacesToggle = (id, iconSize, tip) => {
+      const cell = Math.floor((iconSize - 2) / 2);
+      const step = cell + 2;
+      const cells = [[0, 0], [step, 0], [0, step], [step, step]];
+      return div()
+        .id(id)
+        .w(18)
+        .h(18)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .cursor_pointer()
+        .border_1()
+        .border_color(allSpaces ? "#89b4fa" : "#00000000")
+        .bg(allSpaces ? "#89b4fa22" : "#00000000")
+        .hover((s) => s.bg(allSpaces ? "#89b4fa33" : "#1e1e1e"))
+        .tooltip(tip)
+        .on_click(toggleAllSpaces)
+        .child(div().relative().w(iconSize).h(iconSize).flex_none().children(
+          cells.map(([x, y], idx) =>
+            div().absolute().left(x).top(y).w(cell).h(cell).bg(allSpaces ? "#89b4fa" : idx === 0 ? "#a6adc8" : "#585b70")),
+        ));
+    };
 
     return v_flex()
       .id("farm-root")
@@ -2164,10 +2221,10 @@ export default class Agents extends View {
         el.child(div().px(10).pt(10).pb(2).flex_none().child(
           div().relative().h(30).w_full().child(div().absolute().left(2).right(2).bottom(-2).h(2).bg("#000000"))
             .children(frame("#2c2c2c", "#0a0a0a"))
-            .child(h_flex().size_full().px(10).gap(8).items_center().justify_between()
-              .child(h_flex().min_w(0).gap(7).items_center().child(corgi)
-                .child(div().min_w(0).truncate().font_family(mono).font_bold().text_size(10).text_color("#89b4fa").child("ENGINEERING FLOOR")))
-              .child(h_flex().gap(10).items_center().flex_none()
+            .child(h_flex().size_full().px(8).gap(6).items_center().justify_between()
+              .child(h_flex().min_w(0).gap(6).items_center().child(corgi)
+                .child(div().min_w(0).truncate().font_family(mono).font_bold().text_size(10).text_color("#89b4fa").child(allSpaces ? `ALL SPACES · ${list.length}` : "ENGINEERING FLOOR")))
+              .child(h_flex().gap(7).items_center().flex_none()
                 .when(blockedAll.length > 0, (el) => el.child(div().id("ag-needs-you").relative().w(14).h(14).flex_none().cursor_pointer()
                   .tooltip(`${blockedAll.length} ${blockedAll.length === 1 ? "agent needs" : "agents need"} you · open the list`)
                   .on_click(() => this.openNeedsYou())
@@ -2179,6 +2236,7 @@ export default class Agents extends View {
                   .tooltip("Hire staff: a new agent in its own git worktree")
                   .on_click((_e, cx) => this.openHire(cx))
                   .children([[5, 1, 4, 12], [1, 5, 12, 4]].map(([x, y, w, h]) => div().absolute().left(x).top(y).w(w).h(h).bg(this.hiring.open ? "#f9e2af" : "#89b4fa"))))
+                .child(allSpacesToggle("ag-all-spaces", 12, allSpaces ? "All spaces: ON (showing every floor) · click for active space" : "All spaces: OFF (active floor only) · click to show all spaces"))
                 .child(div()
                   .id("ag-figures")
                   .text_color(t.dim)
@@ -2235,8 +2293,10 @@ export default class Agents extends View {
         el.child(
           h_flex()
             .h(28)
+            .px(4)
             .items_center()
-            .justify_center()
+            .justify_around()
+            .child(allSpacesToggle("ag-all-spaces-rail", 10, allSpaces ? "All spaces: ON · click for active space" : "All spaces: OFF · click for all spaces"))
             .child(
               div()
                 .id("collapse")

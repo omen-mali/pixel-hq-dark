@@ -833,6 +833,198 @@ def test_18_macos_process_ownership():
         assert all(call.args[0][0] == "/bin/ps" for call in run.call_args_list)
     print("PASS: Stop targets only the tracked macOS player and rejects stale or foreign PIDs")
 
+def test_19_search_youtube_and_soundcloud_filtering():
+    print("=== Test 19: Fast Search (InnerTube & SoundCloud API) + yt-dlp Fallback ===")
+    innertube_payload = {
+        "contents": {
+            "twoColumnSearchResultsRenderer": {
+                "primaryContents": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "rFZHOHl-L8A",
+                                                "title": {"runs": [{"text": "lofi hip hop radio"}]},
+                                                "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW"}}],
+                                                "ownerText": {"runs": [{"text": "Lofi Girl"}]},
+                                            }
+                                        },
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "FN7ALfpGxiI",
+                                                "title": {"runs": [{"text": "Nơi Này Có Anh"}]},
+                                                "lengthText": {"simpleText": "4:39"},
+                                                "ownerText": {"runs": [{"text": "Sơn Tùng M-TP Official"}]},
+                                            }
+                                        },
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "FN7ALfpGxiI",
+                                                "title": {"runs": [{"text": "Duplicate"}]},
+                                                "lengthText": {"simpleText": "4:39"},
+                                            }
+                                        },
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    sc_api_payload = {
+        "collection": [
+            {"id": "blocked", "title": "Blocked Track", "permalink_url": "https://soundcloud.com/a/blocked", "policy": "BLOCK"},
+            {
+                "id": 531329904,
+                "title": "Anh Đếch Cần Gì Nhiều Ngoài Em",
+                "permalink_url": "https://soundcloud.com/den1305/track",
+                "duration": 217162,
+                "user": {"username": "denvau"},
+                "policy": "ALLOW",
+            },
+        ]
+    }
+    yt_fallback_payload = {
+        "entries": [
+            {
+                "ie_key": "YoutubeTab",
+                "id": "UClyA28",
+                "title": "Sơn Tùng M-TP Official",
+                "url": "https://www.youtube.com/channel/UClyA28",
+                "duration": None,
+            },
+            {
+                "ie_key": "Youtube",
+                "id": "FN7ALfpGxiI",
+                "title": "Nơi Này Có Anh",
+                "url": "https://www.youtube.com/watch?v=FN7ALfpGxiI",
+                "duration": 279,
+                "uploader": "Sơn Tùng M-TP Official",
+            },
+        ]
+    }
+    with tempfile.TemporaryDirectory() as td:
+        orig_cache = player.CACHE_DIR
+        player.set_cache_dir(td)
+        try:
+            with patch.object(player, "fetch_http_text", return_value=json.dumps(innertube_payload)):
+                res_fast_yt = player.cmd_search("  lofi\nbeats  ", "youtube", "2")
+                assert res_fast_yt["status"] == "ok"
+                assert res_fast_yt["query"] == "lofi beats"
+                assert len(res_fast_yt["results"]) == 2
+                assert res_fast_yt["results"][0]["isLive"] is True
+                assert res_fast_yt["results"][0]["duration"] == 0
+                assert res_fast_yt["results"][0]["uploader"] == "Lofi Girl"
+                assert res_fast_yt["results"][1]["duration"] == 279
+                assert res_fast_yt["results"][1]["url"] == "https://www.youtube.com/watch?v=FN7ALfpGxiI"
+
+            player.write_sc_client_id("STALECLIENTID1234567890")
+            calls = []
+
+            def mock_sc_http(url, **kwargs):
+                calls.append(url)
+                if "STALECLIENTID1234567890" in url:
+                    raise player.urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+                if url == "https://soundcloud.com":
+                    return '<script src="https://a-v2.sndcdn.com/assets/app-123.js"></script>'
+                if url == "https://a-v2.sndcdn.com/assets/app-123.js":
+                    return 'const cfg={client_id:"FRESHCLIENTID1234567890"};'
+                assert "FRESHCLIENTID1234567890" in url
+                return json.dumps(sc_api_payload)
+
+            with patch.object(player, "fetch_http_text", side_effect=mock_sc_http):
+                res_fast_sc = player.cmd_search("den vau", "soundcloud", 5)
+                assert res_fast_sc["status"] == "ok"
+                assert len(res_fast_sc["results"]) == 1
+                assert res_fast_sc["results"][0]["url"] == "https://soundcloud.com/den1305/track"
+                assert res_fast_sc["results"][0]["duration"] == 217
+                assert res_fast_sc["results"][0]["uploader"] == "denvau"
+                assert player.read_sc_client_id() == "FRESHCLIENTID1234567890"
+
+            with (
+                patch.object(player, "search_youtube_fast", return_value=(None, "network error")),
+                patch.object(player, "find_ytdlp_bin", return_value="fake-yt-dlp"),
+                patch.object(player, "run_cmd", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(yt_fallback_payload), stderr="")) as mock_run,
+            ):
+                res_fb = player.cmd_search("sơn tùng", "youtube", 4)
+                assert res_fb["status"] == "ok"
+                assert len(res_fb["results"]) == 1
+                assert res_fb["results"][0]["url"] == "https://www.youtube.com/watch?v=FN7ALfpGxiI"
+                assert mock_run.call_args.args[0][-1] == "ytsearch10:sơn tùng"
+        finally:
+            player.set_cache_dir(orig_cache)
+    print("PASS: Test 19 - Fast InnerTube, SoundCloud API v2 refresh, and yt-dlp fallback verified")
+
+def test_20_search_validation_errors_and_lock_isolation():
+    print("=== Test 20: Search Validation, Errors, Cookies & Lock Isolation ===")
+    with tempfile.TemporaryDirectory() as td:
+        orig_cache = player.CACHE_DIR
+        player.set_cache_dir(td)
+        try:
+            empty_res = player.cmd_search("   \n\t  ")
+            assert empty_res["status"] == "error"
+            assert empty_res["results"] == []
+
+            with (
+                patch.object(player, "search_youtube_fast", return_value=(None, "offline")),
+                patch.object(player, "find_ytdlp_bin", return_value=None),
+            ):
+                missing_res = player.cmd_search("lofi")
+                assert missing_res["status"] == "error"
+                assert "yt-dlp" in missing_res["error"]
+
+            cookies_path = os.path.join(td, "cookies.txt")
+            with open(cookies_path, "w", encoding="utf-8") as f:
+                f.write("# Netscape HTTP Cookie File\n")
+
+            with (
+                patch.object(player, "search_youtube_fast", return_value=(None, "offline")),
+                patch.object(player, "find_ytdlp_bin", return_value="fake-yt-dlp"),
+                patch.object(player, "run_cmd") as mock_run,
+            ):
+                mock_run.return_value = SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: Sign in to confirm you’re not a bot.",
+                )
+                bot_res = player.cmd_search("lofi", "youtube", 8)
+                assert bot_res["status"] == "error"
+                assert "temporarily limited" in bot_res["error"]
+                args = mock_run.call_args.args[0]
+                assert "--cookies" in args
+                assert args[args.index("--cookies") + 1] == cookies_path
+
+            sc_payload = {"collection": [{"id": 1, "title": "Unlocked Track", "permalink_url": "https://soundcloud.com/u/t", "duration": 90000, "user": {"username": "u"}}]}
+            with open(os.path.join(td, "sc_client_id.txt"), "w", encoding="utf-8") as f:
+                f.write("VALIDCLIENTID1234567890")
+            fake_bin = os.path.join(td, "yt-dlp")
+            with open(fake_bin, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/usr/bin/env python3\n"
+                    "import json\n"
+                    "print(json.dumps({'entries': [{'ie_key': 'Youtube', 'id': 'abc', 'title': 'Unlocked Track', 'url': 'https://www.youtube.com/watch?v=abc', 'duration': 90}]}))\n"
+                )
+            os.chmod(fake_bin, 0o755)
+            env = {**os.environ, "PIXEL_HQ_CACHE_DIR": td, "PATH": f"{td}:{os.environ.get('PATH', '')}"}
+            with player.playback_lock(blocking=True):
+                raw = subprocess.check_output(
+                    [sys.executable, PLAYER_PY, "search", "unlocked", "youtube", "4"],
+                    env=env,
+                    text=True,
+                )
+            cli_res = json.loads(raw)
+            assert cli_res["status"] == "ok"
+            assert len(cli_res["results"]) > 0
+            assert sc_payload["collection"][0]["title"] == "Unlocked Track"
+        finally:
+            player.set_cache_dir(orig_cache)
+    print("PASS: Test 20 - Search validation, bot detection, cookies, and lock isolation verified")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -858,7 +1050,9 @@ def main():
         test_16_volume_preference_and_launch_flags()
         test_17_volume_during_playback()
         test_18_macos_process_ownership()
-        print("All 18 Music Player unit test suites passed successfully!")
+        test_19_search_youtube_and_soundcloud_filtering()
+        test_20_search_validation_errors_and_lock_isolation()
+        print("All 20 Music Player unit test suites passed successfully!")
     finally:
         player.set_cache_dir(orig_cache)
         if orig_env is not None:

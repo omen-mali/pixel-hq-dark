@@ -367,6 +367,198 @@ function testMusicBoxHotkeyAndNotification() {
   console.log("PASS: MusicBox hotkey registration and settings synchronization verified");
 }
 
+async function testMusicBoxSearchFlow() {
+  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const values = new Map();
+  const timers = [];
+  const played = [];
+  const elementStub = () => {
+    const proxy = new Proxy(
+      { _children: [] },
+      {
+        get(target, prop) {
+          if (prop === "when") {
+            return (cond, fn) => {
+              if (cond && typeof fn === "function") fn(proxy);
+              return proxy;
+            };
+          }
+          if (prop === "hover") {
+            return (fn) => {
+              if (typeof fn === "function") fn(proxy);
+              return proxy;
+            };
+          }
+          return (...args) => {
+            if (prop === "child" || prop === "children") target._children.push(...args);
+            return proxy;
+          };
+        },
+      }
+    );
+    return proxy;
+  };
+  let resolvers = [];
+  const context = {
+    View: class {},
+    div: elementStub,
+    svg: elementStub,
+    v_flex: elementStub,
+    h_flex: elementStub,
+    Input: { new: () => elementStub() },
+    InputState: {
+      new: (opts) => ({
+        _val: opts?.value || "",
+        _handlers: {},
+        value() { return this._val; },
+        set_value(v) { this._val = v; },
+        on(ev, fn) { this._handlers[ev] = fn; return true; },
+        focus() {},
+      }),
+    },
+    theme: () => ({ foreground: "#cdd6f4", dim: "#6c7086", muted: "#a6adc8", hover: "#313244" }),
+    props: () => ({ overlay: "ov-1" }),
+    closeOverlay: () => {},
+    checking: () => true,
+    appHome: () => "/home/test/herdr",
+    window: () => ({ platform: "linux" }),
+    shared: (key) => values.get(key),
+    setShared: (key, value) => values.set(key, value),
+    settings: () => ({}),
+    exec: async (bin, args) => {
+      const action = args[1];
+      if (action === "check") return { code: 0, stdout: '{"status":"ok","has_player":true,"has_ytdlp":true}' };
+      if (action === "search") {
+        return await new Promise((resolve) => {
+          resolvers.push({ query: args[2], source: args[3], limit: args[4], resolve });
+        });
+      }
+      return { code: 0, stdout: '{"status":"ok"}' };
+    },
+  };
+
+  const exported = runInNewContext(
+    source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+      "\n({ CompanyMusic, normalizePlayableUrl })",
+    context
+  );
+  const { CompanyMusic, normalizePlayableUrl } = exported;
+
+  assert.strictEqual(normalizePlayableUrl("https://youtube.com/watch?v=123"), "https://youtube.com/watch?v=123");
+  assert.strictEqual(normalizePlayableUrl("http://stream.example.com/mp3"), "http://stream.example.com/mp3");
+  assert.strictEqual(normalizePlayableUrl("youtube.com/watch?v=123"), "https://youtube.com/watch?v=123");
+  assert.strictEqual(normalizePlayableUrl("youtu.be/abc"), "https://youtu.be/abc");
+  assert.strictEqual(normalizePlayableUrl("soundcloud.com/artist/song"), "https://soundcloud.com/artist/song");
+  assert.strictEqual(normalizePlayableUrl("youtube.com"), null);
+  assert.strictEqual(normalizePlayableUrl("sơn tùng m-tp"), null);
+  assert.strictEqual(normalizePlayableUrl("   "), null);
+
+  const music = new CompanyMusic();
+  const cx = {
+    notify() {},
+    stop_propagation() {},
+    spawn() {},
+    focus_handle: () => ({ focus() {} }),
+    timer: { after: (ms, fn) => timers.push({ ms, fn }) },
+  };
+  music.init({}, cx);
+  music.play = async (url, title) => { played.push({ url, title }); };
+
+  music.urlInput.set_value("youtu.be/xyz");
+  music.submitInput(cx);
+  assert.deepStrictEqual(played, [{ url: "https://youtu.be/xyz", title: null }]);
+
+  music.urlInput.set_value("sơn tùng");
+  const firstSearch = music.search("sơn tùng", cx);
+  assert.strictEqual(music.searching, true);
+  music.render();
+
+  const secondSearch = music.search("lofi chill", cx);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.strictEqual(resolvers.length, 2);
+
+  resolvers[0].resolve({
+    code: 0,
+    stdout: JSON.stringify({
+      status: "ok",
+      results: [{ id: "old", title: "Old Result", url: "https://www.youtube.com/watch?v=old", duration: 100, isLive: false, uploader: "Old", source: "youtube" }],
+    }),
+  });
+  await firstSearch;
+  assert.strictEqual(music.searching, true);
+  assert.strictEqual(music.searchResults, null);
+
+  const liveResults = [
+    { id: "live1", title: "Lofi Radio", url: "https://www.youtube.com/watch?v=live1", duration: 0, isLive: true, uploader: "Lofi Girl", source: "youtube" },
+    { id: "sc1", title: "Track Two", url: "https://soundcloud.com/a/b", duration: 215, isLive: false, uploader: "Artist", source: "soundcloud" },
+  ];
+  resolvers[1].resolve({ code: 0, stdout: JSON.stringify({ status: "ok", results: liveResults }) });
+  await secondSearch;
+  assert.strictEqual(music.searching, false);
+  assert.strictEqual(music.searchResults.length, 2);
+  assert.strictEqual(values.get("pixel-hq.music-search")?.query, "lofi chill");
+  assert.strictEqual(values.get("pixel-hq.music-search")?.results?.length, 2);
+  music.selectedSearchIdx = 1;
+  values.set("pixel-hq.music", { playing: true, status: "playing", url: liveResults[0].url, title: liveResults[0].title });
+  music.render();
+
+  const reopened = new CompanyMusic();
+  reopened.init({}, cx);
+  assert.strictEqual(reopened.urlInput.value(), "lofi chill");
+  assert.strictEqual(reopened.searchResults.length, 2);
+  assert.strictEqual(reopened.searchSource, "youtube");
+
+  music.setSearchSource("soundcloud", cx);
+  assert.strictEqual(values.get("pixel-hq.music-search.source"), "soundcloud");
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.strictEqual(resolvers.length, 3);
+  assert.strictEqual(resolvers[2].source, "soundcloud");
+  resolvers[2].resolve({ code: 0, stdout: JSON.stringify({ status: "ok", results: [] }) });
+  await new Promise(setImmediate);
+  assert.strictEqual(music.searching, false);
+  assert.strictEqual(Array.isArray(music.searchResults), true);
+  assert.strictEqual(music.searchResults.length, 0);
+  music.render();
+
+  music.clearSearch(cx);
+  assert.strictEqual(music.searchResults, null);
+  assert.strictEqual(music.searchError, null);
+  assert.strictEqual(music.selectedSearchIdx, -1);
+  assert.strictEqual(music.urlInput.value(), "");
+  assert.strictEqual(values.get("pixel-hq.music-search"), null);
+
+  music.urlInput.set_value("lofi beats");
+  timers.length = 0;
+  music.finishYtDlpInstall(cx);
+  assert.strictEqual(music.installSuccess, "yt-dlp installed successfully! Searching...");
+  assert.strictEqual(timers[0].ms, 600);
+  timers[0].fn(cx);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.strictEqual(resolvers.length, 4);
+  assert.strictEqual(resolvers[3].query, "lofi beats");
+  resolvers[3].resolve({ code: 0, stdout: JSON.stringify({ status: "error", error: "yt-dlp is required" }) });
+  await new Promise(setImmediate);
+  assert.strictEqual(music.searchResults, null);
+  assert.strictEqual(music.searchError, "yt-dlp is required");
+
+  played.length = 0;
+  timers.length = 0;
+  values.set("pixel-hq.music", {
+    status: "error",
+    url: "https://www.youtube.com/watch?v=retry1",
+    error: "yt-dlp is required for YouTube and SoundCloud streams.",
+  });
+  music.finishYtDlpInstall(cx);
+  assert.strictEqual(music.installSuccess, "yt-dlp installed successfully! Starting playback...");
+  timers[0].fn(cx);
+  assert.deepStrictEqual(played, [{ url: "https://www.youtube.com/watch?v=retry1", title: null }]);
+
+  console.log("PASS: MusicBox Omnibox URL/search routing, reopen persistence, clear reset, race-condition guard, and render states verified");
+}
+
 console.log("=== Running Music Timer & Progression Tests ===");
 testFormatTime();
 testTimerNoDoubleCountingAcrossTicks();
@@ -376,3 +568,4 @@ await testMacAutoInstall();
 await testLinuxAndWindowsInstallProgress();
 testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();
+await testMusicBoxSearchFlow();

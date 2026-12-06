@@ -6,6 +6,9 @@ const MONO = "JetBrains Mono, Menlo, monospace";
 const VOLUME_KEY = "pixel-hq.music.volume";
 const VOLUME_STEP = 10;
 const SETUP_KEY = "pixel-hq.music-setup";
+const SEARCH_SOURCE_KEY = "pixel-hq.music-search.source";
+const SEARCH_STATE_KEY = "pixel-hq.music-search";
+const SEARCH_LIMIT = 8;
 const INSTALL_TIMEOUT = 600000;
 const INSTALL_EXIT_MARKER = "PIXEL_HQ_INSTALL_EXIT=";
 const INSTALLER_NAMES = { macos: "Homebrew", linux: "pip / system packages", windows: "pip / WinGet" };
@@ -242,6 +245,16 @@ function isMusicBoxHidden() {
   return false;
 }
 
+function normalizePlayableUrl(raw) {
+  const text = (raw || "").trim();
+  if (!text) return null;
+  if (/^https?:\/\//i.test(text)) return text;
+  if (!/\s/.test(text) && /^(?:www\.)?(?:youtube\.com\/|youtu\.be\/|music\.youtube\.com\/|soundcloud\.com\/)/i.test(text)) {
+    return `https://${text}`;
+  }
+  return null;
+}
+
 const PRESETS = [
   { id: "somafm-chill", title: "SomaFM Groove Salad", desc: "Ambient & Downtempo", url: "https://ice2.somafm.com/groovesalad-128-mp3", tag: "Direct MP3" },
   { id: "nightwave", title: "Nightwave Plaza", desc: "Vaporwave & City Pop", url: "https://radio.plaza.one/mp3", tag: "Direct MP3" },
@@ -252,6 +265,16 @@ const PRESETS = [
 export default class CompanyMusic extends View {
   init(_props, cx) {
     this.error = null;
+    this.searchError = null;
+    this.searching = false;
+    this.searchReqId = 0;
+    this.selectedSearchIdx = -1;
+    const savedSource = shared(SEARCH_SOURCE_KEY);
+    const savedSearch = shared(SEARCH_STATE_KEY);
+    const hasSavedSearch = Boolean(savedSearch && Array.isArray(savedSearch.results));
+    this.searchResults = hasSavedSearch ? savedSearch.results : null;
+    this.searchSource = (hasSavedSearch ? savedSearch.source : savedSource) === "soundcloud" ? "soundcloud" : "youtube";
+    const initialQuery = hasSavedSearch ? String(savedSearch.query || "") : "";
     this.volumeError = null;
     this.volumeTarget = null;
     this.volumeBusy = false;
@@ -272,8 +295,19 @@ export default class CompanyMusic extends View {
       setShared("pixel-hq.music", { ...curMusic, error: null });
     }
 
-    this.urlInput = InputState.new({ placeholder: "Paste YouTube, SoundCloud, or direct audio stream URL..." });
-    this.urlInput.on("submit", (_e, cx) => this.play(this.urlInput.value(), null, cx));
+    this.urlInput = InputState.new({ placeholder: "Search songs or paste a link...", value: initialQuery });
+    this.urlInput.on("change", (_e, cx) => {
+      this.selectedSearchIdx = -1;
+      cx.notify();
+    });
+    this.urlInput.on("submit", (_e, cx) => {
+      const selected = this.selectedSearchIdx >= 0 ? this.searchResults?.[this.selectedSearchIdx] : null;
+      if (selected) {
+        this.play(selected.url, selected.title, cx);
+        return;
+      }
+      this.submitInput(cx);
+    });
 
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -518,18 +552,103 @@ shift
   }
 
   finishYtDlpInstall(cx) {
-    const val = this.urlInput.value()?.trim();
+    const val = this.urlInput?.value?.()?.trim();
+    const playableUrl = normalizePlayableUrl(val);
     const music = shared("pixel-hq.music");
-    const startPlayback = val && !(music?.url === val && (music.playing || music.status === "buffering"));
+    const failedTrackUrl = music?.status === "error" && music?.error?.includes("yt-dlp")
+      ? normalizePlayableUrl(music?.url)
+      : null;
+    const retryPlayUrl = playableUrl || failedTrackUrl;
     this.error = null;
-    this.installSuccess = startPlayback
-      ? "yt-dlp installed successfully! Starting playback..."
-      : "yt-dlp installed successfully!";
-    if (startPlayback) cx.timer.after(600, (cx) => this.play(val, null, cx));
+    this.searchError = null;
+    if (retryPlayUrl) {
+      const startPlayback = !(music?.url === retryPlayUrl && (music.playing || music.status === "buffering"));
+      this.installSuccess = startPlayback
+        ? "yt-dlp installed successfully! Starting playback..."
+        : "yt-dlp installed successfully!";
+      if (startPlayback) cx.timer.after(600, (cx) => this.play(retryPlayUrl, null, cx));
+    } else if (val) {
+      this.installSuccess = "yt-dlp installed successfully! Searching...";
+      cx.timer.after(600, (cx) => this.search(val, cx));
+    } else {
+      this.installSuccess = "yt-dlp installed successfully!";
+    }
     cx.timer.after(4000, (cx) => {
       this.installSuccess = null;
       cx.notify();
     });
+  }
+
+  submitInput(cx) {
+    const raw = this.urlInput?.value?.()?.trim();
+    if (!raw) return;
+    const playableUrl = normalizePlayableUrl(raw);
+    if (playableUrl) {
+      this.play(playableUrl, null, cx);
+    } else if (!this.searching) {
+      this.search(raw, cx);
+    }
+  }
+
+  setSearchSource(source, cx) {
+    const nextSource = source === "soundcloud" ? "soundcloud" : "youtube";
+    if (typeof this.urlInput?.focus === "function") this.urlInput.focus();
+    if (this.searchSource === nextSource) return;
+    this.searchSource = nextSource;
+    setShared(SEARCH_SOURCE_KEY, nextSource);
+    this.selectedSearchIdx = -1;
+    const raw = this.urlInput?.value?.()?.trim();
+    if (raw && !normalizePlayableUrl(raw) && (this.searchResults !== null || this.searchError || this.searching)) {
+      this.search(raw, cx);
+      return;
+    }
+    if (cx) cx.notify();
+  }
+
+  clearSearch(cx) {
+    this.searchReqId += 1;
+    this.searching = false;
+    this.searchError = null;
+    this.searchResults = null;
+    this.selectedSearchIdx = -1;
+    setShared(SEARCH_STATE_KEY, null);
+    if (typeof this.urlInput?.set_value === "function") this.urlInput.set_value("");
+    if (typeof this.urlInput?.focus === "function") this.urlInput.focus();
+    if (cx) cx.notify();
+  }
+
+  async search(query, cx) {
+    const cleanQuery = (query || "").trim();
+    if (!cleanQuery) return;
+    const reqId = ++this.searchReqId;
+    this.searching = true;
+    this.error = null;
+    this.searchError = null;
+    this.selectedSearchIdx = -1;
+    if (cx) cx.notify();
+
+    try {
+      const res = await runPlayer(["search", cleanQuery, this.searchSource, String(SEARCH_LIMIT)], 20000);
+      if (reqId !== this.searchReqId) return;
+      if (!res) {
+        this.searchError = "Could not search right now. Please try again.";
+      } else if (res.status === "error") {
+        this.searchError = res.error || "Could not search right now. Please try again.";
+      } else {
+        this.searchError = null;
+        this.searchResults = Array.isArray(res.results) ? res.results : [];
+        setShared(SEARCH_STATE_KEY, {
+          query: cleanQuery,
+          source: this.searchSource,
+          results: this.searchResults,
+        });
+      }
+    } finally {
+      if (reqId === this.searchReqId) {
+        this.searching = false;
+        if (cx) cx.notify();
+      }
+    }
   }
 
   platform() {
@@ -557,6 +676,7 @@ shift
     const cleanUrl = url.trim();
     this.busy = true;
     this.error = null;
+    this.searchError = null;
 
     const curMusic = shared("pixel-hq.music") || {};
     const safeTitle = presetTitle ? presetTitle.replace(/["\r\n\\|]/g, " ").trim() : null;
@@ -1114,6 +1234,201 @@ shift
   );
   }
 
+  renderSearchResults(t, music) {
+    const isPlaying = Boolean(music.playing);
+    const results = Array.isArray(this.searchResults) ? this.searchResults : [];
+    const sourceLabel = this.searchSource === "soundcloud" ? "SOUNDCLOUD" : "YOUTUBE";
+    const headerText = this.searching
+      ? `SEARCHING ${sourceLabel}...`
+      : `SEARCH RESULTS (${results.length}) · ${sourceLabel}`;
+
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .gap(4)
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .child(
+            div()
+              .font_family(MONO)
+              .text_size(9.5)
+              .font_bold()
+              .text_color("#89b4fa")
+              .child(headerText)
+          )
+          .child(
+            div()
+              .id("btn-clear-search")
+              .cursor_pointer()
+              .px(5)
+              .py(1)
+              .bg("#1e1e1e")
+              .border_1()
+              .border_color("#2c2c2c")
+              .text_size(9)
+              .font_family(MONO)
+              .font_bold()
+              .text_color("#a6adc8")
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => this.clearSearch(cx))
+              .child("× CLEAR")
+          )
+      )
+      .when(this.searching, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .p(12)
+            .bg("#000000")
+            .border_1()
+            .border_color("#1e1e1e")
+            .items_center()
+            .gap(8)
+            .child(div().text_size(11).child("⏳"))
+            .child(div().text_size(10.5).text_color("#cdd6f4").child(`Searching ${sourceLabel}...`))
+        )
+      )
+      .when(!this.searching && results.length === 0, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .p(12)
+            .bg("#000000")
+            .border_1()
+            .border_color("#1e1e1e")
+            .items_center()
+            .child(
+              div()
+                .text_size(10.5)
+                .text_color(t.dim)
+                .child("No songs found. Try another keyword or switch YT / SC.")
+            )
+        )
+      )
+      .when(!this.searching && results.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .id("search-results-list")
+            .flex_1()
+            .min_h(0)
+            .min_w(0)
+            .w_full()
+            .gap(4)
+            .overflow_y_scrollbar()
+            .children(
+              results.map((item, idx) => {
+                const active = music.url === item.url;
+                const selected = this.selectedSearchIdx === idx;
+                const isSc = item.source === "soundcloud";
+                const badgeText = isSc ? "SC" : "YT";
+                const badgeColor = isSc ? "#fab387" : "#f38ba8";
+                const subtitle = item.uploader || (isSc ? "SoundCloud" : "YouTube");
+                const durText = item.isLive ? "LIVE" : item.duration > 0 ? formatTime(item.duration) : "";
+
+                return h_flex()
+                  .id(`search-row-${idx}-${item.id}`)
+                  .w_full()
+                  .h(38)
+                  .px(8)
+                  .gap(7)
+                  .items_center()
+                  .justify_between()
+                  .bg(active ? "#1e1e1e" : selected ? "#19191b" : "#000000")
+                  .border_1()
+                  .border_color(active ? "#89b4fa" : selected ? "#cba6f7" : "#1e1e1e")
+                  .cursor_pointer()
+                  .hover((s) => s.border_color("#89b4fa"))
+                  .on_click((_e, cx) => {
+                    this.selectedSearchIdx = idx;
+                    this.play(item.url, item.title, cx);
+                  })
+                  .child(
+                    h_flex()
+                      .gap(6)
+                      .items_center()
+                      .min_w(0)
+                      .flex_1()
+                      .child(
+                        div()
+                          .px(4)
+                          .py(0.5)
+                          .flex_shrink_0()
+                          .bg(`${badgeColor}22`)
+                          .border_1()
+                          .border_color(`${badgeColor}55`)
+                          .text_size(8)
+                          .font_family(MONO)
+                          .font_bold()
+                          .text_color(badgeColor)
+                          .child(badgeText)
+                      )
+                      .child(
+                        v_flex()
+                          .gap(1)
+                          .min_w(0)
+                          .flex_1()
+                          .child(
+                            div()
+                              .font_bold()
+                              .text_size(10.5)
+                              .text_color(active ? "#89b4fa" : selected ? "#ffffff" : t.foreground)
+                              .truncate()
+                              .child(item.title)
+                          )
+                          .child(
+                            div()
+                              .text_size(8.5)
+                              .font_family(MONO)
+                              .text_color(t.dim)
+                              .truncate()
+                              .child(subtitle)
+                          )
+                      )
+                  )
+                  .child(
+                    h_flex()
+                      .gap(6)
+                      .items_center()
+                      .flex_shrink_0()
+                      .when(Boolean(durText), (right) =>
+                        right.child(
+                          div()
+                            .px(4)
+                            .py(0.5)
+                            .bg(item.isLive ? "#f38ba822" : "#0a0a0a")
+                            .border_1()
+                            .border_color(item.isLive ? "#f38ba855" : "#1e1e1e")
+                            .text_size(8)
+                            .font_family(MONO)
+                            .font_bold()
+                            .text_color(item.isLive ? "#f38ba8" : t.dim)
+                            .child(durText)
+                        )
+                      )
+                      .child(
+                        div()
+                          .px(5)
+                          .py(1)
+                          .bg(active && isPlaying ? "#a6e3a122" : "#0a0a0a")
+                          .border_1()
+                          .border_color(active && isPlaying ? "#a6e3a1" : "#1e1e1e")
+                          .text_size(8.5)
+                          .font_family(MONO)
+                          .font_bold()
+                          .text_color(active && isPlaying ? "#a6e3a1" : "#cdd6f4")
+                          .child(active && isPlaying ? "● PLAYING" : "▶ PLAY")
+                      )
+                  );
+              })
+            )
+        )
+      );
+  }
+
   render() {
     const t = theme();
     if (this.showGuide && (!this.depStatus || !this.depStatus.has_player)) {
@@ -1138,11 +1453,22 @@ shift
 
     const missingPlayer = Boolean(this.depStatus && !this.depStatus.has_player);
     const missingYtDlp = Boolean(this.depStatus && !this.depStatus.has_ytdlp);
-    const rawError = this.error || music.error;
+    const rawError = this.error || this.searchError || music.error;
     const isStalePlayerError = Boolean(this.depStatus?.has_player && rawError && rawError.includes("Neither ffplay nor mpv"));
     const isStaleYtDlpError = Boolean(this.depStatus?.has_ytdlp && rawError && rawError.includes("yt-dlp"));
     const activeError = this.volumeError || ((isStalePlayerError || isStaleYtDlpError) ? null : rawError);
     const isMusicHidden = isMusicBoxHidden();
+    const inputVal = this.urlInput?.value?.()?.trim() || "";
+    const isUrlInput = Boolean(normalizePlayableUrl(inputVal));
+    const showSearchPanel = this.searching || this.searchResults !== null;
+    const actionLabel = this.searching
+      ? "SEARCHING..."
+      : this.busy
+      ? "STARTING..."
+      : isUrlInput || !inputVal
+      ? "▶ PLAY"
+      : "🔍 SEARCH";
+    const actionDisabled = this.searching || this.busy;
 
     return v_flex()
       .track_focus(this.handle)
@@ -1150,6 +1476,22 @@ shift
         if (e.key === "escape") {
           closeOverlay(props()?.overlay);
           cx.stop_propagation();
+          return;
+        }
+        const list = this.searchResults;
+        if (Array.isArray(list) && list.length > 0) {
+          if (e.key === "down" || e.key === "arrow_down") {
+            this.selectedSearchIdx = (this.selectedSearchIdx + 1) % list.length;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
+          if (e.key === "up" || e.key === "arrow_up") {
+            this.selectedSearchIdx = this.selectedSearchIdx <= 0 ? list.length - 1 : this.selectedSearchIdx - 1;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
         }
       })
       .size_full()
@@ -1160,6 +1502,7 @@ shift
         v_flex()
           .relative()
           .size_full()
+          .min_h(0)
           .p(12)
           .gap(8)
           .font_family(MONO)
@@ -1297,6 +1640,7 @@ shift
               .child(
                 div()
                   .flex_1()
+                  .min_w(0)
                   .h(28)
                   .px(7)
                   .flex()
@@ -1308,22 +1652,54 @@ shift
               )
               .child(
                 h_flex()
+                  .gap(2)
+                  .items_center()
+                  .flex_shrink_0()
+                  .children(
+                    ["youtube", "soundcloud"].map((src) => {
+                      const active = this.searchSource === src;
+                      const label = src === "youtube" ? "YT" : "SC";
+                      const accent = src === "youtube" ? "#f38ba8" : "#fab387";
+                      return h_flex()
+                        .id(`btn-source-${src}`)
+                        .h(28)
+                        .px(7)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(active ? `${accent}22` : "#000000")
+                        .border_1()
+                        .border_color(active ? accent : "#1e1e1e")
+                        .text_size(9.5)
+                        .font_family(MONO)
+                        .font_bold()
+                        .text_color(active ? accent : "#6c7086")
+                        .hover((s) => s.text_color("#cdd6f4").border_color(accent))
+                        .tooltip(src === "youtube" ? "YouTube" : "SoundCloud")
+                        .on_click((_e, cx) => this.setSearchSource(src, cx))
+                        .child(label);
+                    })
+                  )
+              )
+              .child(
+                h_flex()
                   .id("btn-play-custom")
                   .relative()
                   .h(28)
                   .px(10)
+                  .flex_shrink_0()
                   .items_center()
                   .cursor_pointer()
-                  .children(box(this.busy ? "#2c2c2c" : "#89b4fa", this.busy ? "#1e1e1e" : "#89b4fa", "#000000"))
+                  .children(box(actionDisabled ? "#2c2c2c" : "#89b4fa", actionDisabled ? "#1e1e1e" : "#89b4fa", "#000000"))
                   .hover((s) => s.opacity(0.88))
-                  .on_click((_e, cx) => this.play(this.urlInput.value(), null, cx))
+                  .on_click((_e, cx) => this.submitInput(cx))
                   .child(
                     div()
                       .font_bold()
                       .font_family(MONO)
                       .text_size(10)
-                      .text_color(this.busy ? "#cdd6f4" : "#000000")
-                      .child(this.busy ? "STARTING..." : "▶ PLAY"),
+                      .text_color(actionDisabled ? "#cdd6f4" : "#000000")
+                      .child(actionLabel),
                   ),
               )
           )
@@ -1358,7 +1734,7 @@ shift
                 .gap(6)
                 .items_center()
                 .child(div().text_size(10).child(this.installing ? "⏳" : "⚠️"))
-                .child(div().font_bold().text_size(10.5).text_color(this.installing ? "#f9e2af" : "#f38ba8").child(this.installing ? "INSTALLING AUDIO EXTRACTOR..." : "AUDIO PLAYER ERROR"))
+                .child(div().font_bold().text_size(10.5).text_color(this.installing ? "#f9e2af" : "#f38ba8").child(this.installing ? "INSTALLING AUDIO EXTRACTOR..." : this.searchError && !this.error && !music.error ? "SEARCH NOTICE" : "AUDIO PLAYER ERROR"))
                 .child(div().flex_1())
                 .when(Boolean((activeError && activeError.includes("yt-dlp")) || this.installing), (headEl) =>
                   headEl.child(
@@ -1678,7 +2054,8 @@ shift
               .child(this.renderVolume())
           )
       )
-      .when(Boolean(this.history && this.history.length > 0), (el) =>
+      .when(showSearchPanel, (el) => el.child(this.renderSearchResults(t, music)))
+      .when(!showSearchPanel && Boolean(this.history && this.history.length > 0), (el) =>
         el.child(
           v_flex()
             .gap(4)
@@ -1804,78 +2181,80 @@ shift
             )
         )
       )
-      .child(
-        v_flex()
-          .gap(5)
-          .w_full()
-          .child(
-            h_flex()
-              .w_full()
-              .items_center()
-              .justify_between()
-              .child(
-                div()
-                  .font_family(MONO)
-                  .text_size(9.5)
-                  .font_bold()
-                  .text_color("#89b4fa")
-                  .child("■ SYNTHESIZER SOUND BANKS // DIRECT STREAM ■")
-              )
-          )
-          .children(
-            PRESETS.map((p, idx) => {
-              const active = music.url === p.url;
-              return h_flex()
-                .id(p.id)
+      .when(!showSearchPanel, (el) =>
+        el.child(
+          v_flex()
+            .gap(5)
+            .w_full()
+            .child(
+              h_flex()
                 .w_full()
-                .h(32)
-                .px(8)
-                .gap(8)
                 .items_center()
                 .justify_between()
-                .bg(active ? "#1e1e1e" : "#000000")
-                .border_1()
-                .border_color(active ? "#89b4fa" : "#1e1e1e")
-                .cursor_pointer()
-                .hover((s) => s.border_color(active ? "#89b4fa" : "#585b70"))
-                .on_click((_e, cx) => this.play(p.url, p.title, cx))
-                .child(
-                  h_flex()
-                    .gap(8)
-                    .items_center()
-                    .min_w(0)
-                    .child(
-                      div()
-                        .px(4)
-                        .py(1)
-                        .bg(active ? "#89b4fa33" : "#0a0a0a")
-                        .border_1()
-                        .border_color(active ? "#89b4fa" : "#2c2c2c")
-                        .font_family(MONO)
-                        .font_bold()
-                        .text_size(8.5)
-                        .text_color(active ? "#89b4fa" : "#a6adc8")
-                        .child(`0${idx + 1}`)
-                    )
-                    .when(active, (el) => el.child(div().font_family(MONO).font_bold().text_size(10).text_color("#89b4fa").child("▶")))
-                    .child(div().font_bold().font_family(MONO).text_size(10.5).text_color(active ? "#89b4fa" : t.foreground).truncate().child(p.title))
-                    .child(div().text_size(9).font_family(MONO).text_color(t.dim).child(`· ${p.desc}`))
-                )
                 .child(
                   div()
-                    .px(6)
-                    .py(1.5)
-                    .bg(active ? "#89b4fa22" : "#0a0a0a")
-                    .border_1()
-                    .border_color(active ? "#89b4fa" : "#1e1e1e")
-                    .text_size(8.5)
                     .font_family(MONO)
+                    .text_size(9.5)
                     .font_bold()
-                    .text_color(active ? "#89b4fa" : "#6c7086")
-                    .child(active && isPlaying ? "● ON AIR" : p.tag)
-                );
-            })
-          )
+                    .text_color("#89b4fa")
+                    .child("■ SYNTHESIZER SOUND BANKS // DIRECT STREAM ■")
+                )
+            )
+            .children(
+              PRESETS.map((p, idx) => {
+                const active = music.url === p.url;
+                return h_flex()
+                  .id(p.id)
+                  .w_full()
+                  .h(32)
+                  .px(8)
+                  .gap(8)
+                  .items_center()
+                  .justify_between()
+                  .bg(active ? "#1e1e1e" : "#000000")
+                  .border_1()
+                  .border_color(active ? "#89b4fa" : "#1e1e1e")
+                  .cursor_pointer()
+                  .hover((s) => s.border_color(active ? "#89b4fa" : "#585b70"))
+                  .on_click((_e, cx) => this.play(p.url, p.title, cx))
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .min_w(0)
+                      .child(
+                        div()
+                          .px(4)
+                          .py(1)
+                          .bg(active ? "#89b4fa33" : "#0a0a0a")
+                          .border_1()
+                          .border_color(active ? "#89b4fa" : "#2c2c2c")
+                          .font_family(MONO)
+                          .font_bold()
+                          .text_size(8.5)
+                          .text_color(active ? "#89b4fa" : "#a6adc8")
+                          .child(`0${idx + 1}`)
+                      )
+                      .when(active, (el) => el.child(div().font_family(MONO).font_bold().text_size(10).text_color("#89b4fa").child("▶")))
+                      .child(div().font_bold().font_family(MONO).text_size(10.5).text_color(active ? "#89b4fa" : t.foreground).truncate().child(p.title))
+                      .child(div().text_size(9).font_family(MONO).text_color(t.dim).child(`· ${p.desc}`))
+                  )
+                  .child(
+                    div()
+                      .px(6)
+                      .py(1.5)
+                      .bg(active ? "#89b4fa22" : "#0a0a0a")
+                      .border_1()
+                      .border_color(active ? "#89b4fa" : "#1e1e1e")
+                      .text_size(8.5)
+                      .font_family(MONO)
+                      .font_bold()
+                      .text_color(active ? "#89b4fa" : "#6c7086")
+                      .child(active && isPlaying ? "● ON AIR" : p.tag)
+                  );
+              })
+            )
+        )
       )
   );
   }

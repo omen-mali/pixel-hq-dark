@@ -1,6 +1,9 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, focused, agents, theme, run, window, keys, setBadge, openOverlay, shared, setShared, appHome, exec, checking, settings, readTextFile, writeTextFile } from "herdr";
+import { spaces, panes, focused, agents, theme, run, window, keys, setBadge, openOverlay, shared, setShared, appHome, exec, checking, settings, readTextFile, writeTextFile, layout } from "herdr";
+
+// company-agents commands only reach a shown copy, and it lives in the sidebar, which can be hidden.
+const agentsShown = (node) => !node?.hidden && (node?.content?.mod === "company-agents" || (node?.children ?? []).some(agentsShown));
 
 const MONO = "JetBrains Mono, Menlo, monospace";
 
@@ -236,13 +239,15 @@ export default class WorkspaceStatus extends View {
           h_flex().id("update-status-pill").gap(6).items_center().px(7).py(2)
             .bg(pillBg).text_color(t.chrome).cursor_pointer().hover(s => s.opacity(0.85))
             .tooltip(tooltip)
-            .on_click(() => run("company-agents.update"))
+            .on_click(() => agentsShown(layout())
+              ? run("company-agents.update")
+              : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true, update: true } }))
             .child(div().font_bold().text_size(11).child(pillText))
         );
       })
       .child(chip(h_flex(), t).id("btn-changelog")
         .tooltip("View Pixel HQ release notes")
-        .on_click(() => run("company-agents.changelog"))
+        .on_click(() => openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true } }))
         .child("CHANGELOG"))
       .when(n("working") > 0, el => el.child(pill("#89b4fa", `${n("working")} typing`)))
       .when(n("blocked") > 0, el => el.child(div().id("needs-you-pill").cursor_pointer().px(4).hover(s => s.bg(t.hover))

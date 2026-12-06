@@ -1,0 +1,76 @@
+name: create & publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag (e.g. v1.8.11). Leave blank to auto-bump latest tag."
+        required: false
+        default: ""
+        type: string
+      bump_type:
+        description: "Bump type if tag is blank"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      changelog_source:
+        description: "Changelog source: gemini (AI summarized), github (raw auto-gen), manual (custom notes)"
+        required: true
+        default: "gemini"
+        type: choice
+        options:
+          - gemini
+          - github
+          - manual
+      custom_notes:
+        description: "Custom release notes (used if source is manual, or as header)"
+        required: false
+        default: ""
+        type: string
+      urgent:
+        description: "Mark as urgent update ([urgent])"
+        required: true
+        default: false
+        type: boolean
+      draft:
+        description: "Create as draft to review & edit notes before publishing (uncheck to publish immediately)"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure workflow is triggered from main branch
+        run: |
+          if [[ "${{ github.ref }}" != "refs/heads/main" ]]; then
+            echo "::error::Releases can only be published from the main branch (selected ref: ${{ github.ref }})."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Fetch all tags and main
+        run: git fetch origin main --tags
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RELEASE_TAG_INPUT: ${{ inputs.tag }}
+          BUMP_TYPE: ${{ inputs.bump_type }}
+          CHANGELOG_SOURCE: ${{ inputs.changelog_source }}
+          CUSTOM_NOTES: ${{ inputs.custom_notes }}
+          IS_URGENT: ${{ inputs.urgent }}
+          IS_DRAFT: ${{ inputs.draft }}
+        run: |
+          python3 scripts/draft-release.py

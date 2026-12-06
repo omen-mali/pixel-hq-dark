@@ -79,6 +79,7 @@ One species per agent program, so you can tell who is who at a glance:
 | OpenCode | penguin | Platform Engineer |
 | Antigravity (`agy`) | little astronaut with a gradient cube head, orange arms and boots, its arch logo on the chest and on the laptop lid | Systems Architect |
 | Hermes Agent (`hermes`) | charcoal herald in a gold helmet with white wings that flap (faster when it types or cheers), gold badge | Chief of Staff |
+| Oh My Pi (`omp`) | sheep in omp's colours: purple wool, dark face, cyan eyes | Pi Engineer |
 | anything else | sheep | the program's name |
 
 <p align="center">
@@ -149,7 +150,7 @@ Herdr does not know how full an agent's context is, so each agent has its own wa
 
 ## Teamwork without collisions
 
-- **One floor, one office.** Each space is its own office: the desks show only the agents of the space you are looking at (the other floors have their own cards).
+- **One floor, one office.** Each space is its own office: the desks show only the agents of the space you are looking at (the other floors have their own cards). To seat every agent of every space in one office instead, click the **All spaces** 4-square toggle in the header (or set `"props": { "allSpaces": true }` on the `company-agents` block as the default): the title becomes `ALL SPACES · N`, and clicking a pet from another space takes you to it.
 - **Branch on every nameplate.** Under each desk's name tag is the branch its agent is on, with a small git-branch glyph.
 - **Clash warnings.** Every few seconds Pixel HQ asks git what each desk has changed. If two worktrees of the same repo both changed the same file, both pets get a red lightning bolt and a red `clash: file` tag, and a dotted line of sparks joins their desks. If two agents are working in one and the same folder at the same time, they get an amber `same folder` tag instead.
 - **Hire staff in their own worktree.** The **+** in the header opens a small form: a ticket name (say `UC-1234`), the repo folder and which agent to start. Pixel HQ runs `git worktree add -b UC-1234 <repo>/../.worktrees/<repo>-UC-1234` (or reuses the branch if it exists) and opens the agent (Claude Code, Codex, OpenCode, Antigravity or Hermes) there as a new tab of the current space, so two staff never share a working tree. Worktrees are not removed when the staff leaves; clean them with `git worktree remove`. If the folder is a workspace of several repos, the form tells you which ones are inside so you can type one.
