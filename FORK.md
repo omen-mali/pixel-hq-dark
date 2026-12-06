@@ -97,10 +97,22 @@ Commit the recolor separately from the merge, so it is clear what was generated.
 
 ## Releases
 
-The updater only accepts release tags that match `vX.Y.Z` exactly (`updater.js`, `parseRelease`),
-and only offers one newer than the installed version (currently `1.8.7`). This fork has no releases yet, so the
-updater stays quiet. Decide on a numbering scheme before tagging the first one: upstream's tags are not fetched,
-so reusing upstream's number after a merge does not collide inside this repo.
+The updater only offers a published, non-prerelease tag matching `vX.Y.Z` (`updater.js`, `parseRelease`)
+that is newer than the installed version. This fork numbers its own line from `v2.0.0`, above every upstream
+`1.x`, and bumps it independently; each release's notes name the upstream release it includes.
+
+To release, run **create & publish release** (`manual-release.yml`) from `main` in the Actions tab:
+
+- **Tag:** enter it for `v2.0.0`; the fork has no tags until then, so a blank tag fails. Afterwards a blank tag
+  bumps the fork's latest.
+- **Changelog source:** `manual` or `github`. The fork has no `GEMINI_API_KEY` secret, so `gemini` falls back
+  to GitHub's notes.
+- **Draft:** keep it checked. In the draft, rename it to "Pixel HQ Dark X.Y", start the notes with
+  "Based on upstream vX.Y.Z.", then publish.
+
+The in-app update installs the repo's files, so Neutral. OLED and Tinted users rerun
+`scripts/install-local.sh --palette <name>` after updating. `release.yml` does nothing here: `version.json`
+already has a `migrationTag`.
 
 ## Known upstream test failures
 
