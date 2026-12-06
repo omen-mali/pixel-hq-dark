@@ -93,7 +93,7 @@
       "files": ["mods/company-music/main.js", "mods/company-hotkeys/main.js", "mods/company-switcher/main.js", "mods/company-agents/main.js"],
       "colors": {
         "background": ["#0a0e14", "#0d0e15", "#14141e"],
-        "raised": ["#24273a", "#222334", "#2a2b3d", "#2e3146", "#3b3e5b"],
+        "raised": ["#24273a", "#222334", "#2a2b3d", "#2e3146", "#3b3e5b", "#26283a"],
         "overlay": ["#10121c", "#0f111a"]
       },
       "presets": {
@@ -103,7 +103,8 @@
         "tinted": {"saturation": 0.5, "lightness": 0.9}
       },
       "overrides": {
-        "neutral": {"#10121c": "#131314", "#0f111a": "#111213"}
+        "neutral": {"#10121c": "#131314", "#0f111a": "#111213", "#26283a": "#19191b"},
+        "tinted": {"#26283a": "#15151e"}
       }
     }
   }
