@@ -133,10 +133,28 @@ function vitalsBars(t, ctx, id, width) {
 // platform (the former lsof-based path needed sh and Unix).
 const homeDir = () => process.env.HOME ?? process.env.USERPROFILE ?? "";
 const agyHome = () => process.env.AGY_HOME ?? `${homeDir()}/.gemini/antigravity-cli`;
+const AGY_NAME = /^(antigravity|agy)(-cli)?$/;
+const hasIdentity = (value, pattern) => {
+  if (!Array.isArray(value)) return pattern.test(String(value).trim().toLowerCase().replace(/[\s_]+/g, "-"));
+  const command = String(value[0] ?? "").trim().toLowerCase().split(/[\\/]/).pop().replace(/\.(js|mjs|cjs|py|exe|cmd)$/, "");
+  if (pattern.test(command)) return true;
+  return value.some((arg, argIndex) => String(arg).trim().split(/\s+/).some((piece, pieceIndex) => {
+    const token = piece.toLowerCase();
+    // Extensionless "-cli" paths outside the command position may be data directories.
+    const isCommand = argIndex === 0 && pieceIndex === 0;
+    if (!isCommand && /[\\/]/.test(token) && /-cli$/.test(token)) return false;
+    const name = token.split(/[\\/]/).pop().replace(/\.(js|mjs|cjs|py|exe|cmd)$/, "");
+    return pattern.test(name);
+  }));
+};
+const GEMINI_NAME = /^gemini(-cli)?$/;
+const hasGeminiIdentity = (value) => hasIdentity(value, GEMINI_NAME) || (Array.isArray(value) && value.some((arg) => String(arg).split(/\s+/).some((token) =>
+  /^@google\/gemini-cli$/i.test(token) || /(^|[\\/])@google[\\/]gemini-cli[\\/].*\.(js|mjs|cjs)$/i.test(token)
+)));
 const progOf = (a) => {
   const fg = a?.foreground;
-  const fgArgv = Array.isArray(fg?.argv) ? fg.argv.join(" ") : "";
-  const argv = Array.isArray(a?.argv) ? a.argv.join(" ") : "";
+  const fgArgv = Array.isArray(fg?.argv) ? fg.argv : [];
+  const argv = Array.isArray(a?.argv) ? a.argv : [];
   const pool = [
     a?.program?.key,
     a?.program?.name,
@@ -155,14 +173,16 @@ const progOf = (a) => {
   ];
   for (const item of pool) {
     if (!item) continue;
-    const s = String(item).toLowerCase();
+    const s = (Array.isArray(item) ? item.join(" ") : String(item)).toLowerCase();
     // Hermes first: it can run on a Claude or Codex model, and its argv may name one.
     if (/hermes/.test(s)) return "hermes";
     if (/claude/.test(s)) return "claude";
-    if (/antigravity|agy/.test(s)) return "antigravity";
+    if (hasIdentity(item, AGY_NAME)) return "antigravity";
     if (/opencode/.test(s)) return "opencode";
     if (/codex/.test(s)) return "codex";
   }
+  // Existing families keep precedence across every field, including model labels.
+  if (pool.some((item) => item && hasGeminiIdentity(item))) return "gemini";
   return String(a?.program?.key ?? a?.program?.name ?? a?.agent ?? fg?.name ?? a?.name ?? a?.title ?? "");
 };
 
@@ -320,6 +340,12 @@ export default class Agents extends View {
       cx.spawn(async (cx) => {
         this.installedRelease = await readInstalledRelease();
         cx.notify();
+      });
+      // Opened by the status bar's update pill. Writing main.js reloads this module and
+      // re-runs init, so pick up an interrupted install instead of starting over.
+      if (props()?.update) cx.spawn(async (cx) => {
+        if (shared("pixel-hq.updating")) await restorePixelHqUpdate(cx);
+        else if (shared("pixel-hq.new-version")) await executePixelHqUpdate(cx);
       });
       return;
     }
@@ -876,7 +902,7 @@ export default class Agents extends View {
           continue;
         }
       }
-      for (const a of agents().filter((x) => /antigravity|agy/.test(progOf(x).toLowerCase()))) {
+      for (const a of agents().filter((x) => progOf(x) === "antigravity")) {
         try {
           const sp = spaces().find((s) => s.id === a.space || (a.space && s.id.endsWith("/" + a.space)));
           const machine = (typeof a.address === "string" && a.address.includes("/")) ? a.address.split("/")[0] : sp?.machine;
@@ -1646,7 +1672,7 @@ export default class Agents extends View {
       const labels = k.labels ?? {};
       const prog = progOf(k).toLowerCase();
       const isClaude = /claude/.test(prog);
-      const isAgy = /antigravity|agy/.test(prog);
+      const isAgy = prog === "antigravity";
       const isCodex = /codex/.test(prog);
       const own = isClaude ? labels["claude.context"] ?? labels["agent.context"] : (isAgy ? labels["agy.context"] ?? labels["agent.context"] : (isCodex ? labels["codex.context"] ?? labels["agent.context"] : labels["agent.context"]));
       const model = isClaude ? (labels["claude.model"] || labels["agent.model"] || null) : (labels["agent.model"] || labels["agy.model"] || labels["codex.model"] || null);
@@ -2076,7 +2102,7 @@ export default class Agents extends View {
           const q = contextOf.get(k.address)?.quota;
           if (q == null || k.state !== "live") return [];
           const fam = progOf(k).toLowerCase(), reset = Number(k.labels?.["claude.quota_reset"]);
-          return [{ q, who: /claude/.test(fam) ? "CLAUDE" : /codex/.test(fam) ? "CODEX" : /agy|antigravity/.test(fam) ? "AGY" : fam.toUpperCase(), reset: reset > 0 ? reset * 1000 : null }];
+          return [{ q, who: /claude/.test(fam) ? "CLAUDE" : /codex/.test(fam) ? "CODEX" : fam === "antigravity" ? "AGY" : fam.toUpperCase(), reset: reset > 0 ? reset * 1000 : null }];
         }).sort((x, y) => x.q - y.q),
         hot: everyone.flatMap((a) => { const p = contextOf.get(a.address)?.pct; return p != null && p >= 80 ? [{ who: String(a.space_name || a.program?.name || "").toUpperCase(), p, addr: a.address }] : []; })
           .sort((x, y) => y.p - x.p),

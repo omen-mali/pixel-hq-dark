@@ -27,13 +27,14 @@ const BADGE = "#F4E9DC";
 const BADGE_TOP = "#8C4A33";
 
 // One species per agent program: Claude is the orange crab, Codex a blue terminal robot, OpenCode a penguin, Antigravity the rainbow arch,
-// Hermes the herald in a gold winged helmet, the rest sheep.
+// Hermes the herald in a gold winged helmet, Oh My Pi (omp) a sheep in its logo's purple, pink and cyan, the rest sheep.
 const SPECIES = {
   herald: { body: "#2F3346", shade: "#22263A", eye: "#F5F1E6", badge: "#E8B04A", wings: true },
   crab: { body: "#D97757", shade: "#B5593B", eye: "#2A1A14", badge: "#F4E9DC" },
   bot: { body: "#5B6CF0", shade: "#4553C9", eye: "#DDE4FF", badge: "#F4E9DC", bot: true, screen: "#1B2140", glyph: "#DDE4FF", legs: [88, 152], legW: 30 },
   penguin: { body: "#35425E", shade: "#2E3A52", eye: "#1B2130", badge: "#F2A33A", round: true },
   arch: { body: "#3186FF", shade: "#E8743B", eye: "#14131f", badge: "#F4E9DC", arch: true, legs: [70, 126], legW: 54 },
+  pi: { body: "#9B4DFF", shade: "#ED4ABF", eye: "#5AD8E6", badge: "#5AD8E6", face: "#0F0A14" },
   sheep: { body: "#F1E7D3", shade: "#4A3B33", eye: "#FFFFFF", badge: "#E8744F", face: "#4A3B33" },
 };
 
@@ -43,6 +44,7 @@ const AGENTS = [
   { match: (k) => k.includes("codex"), species: "bot", role: "Code Reviewer" },
   { match: (k) => k.includes("opencode"), species: "penguin", role: "Platform Engineer" },
   { match: (k) => k.includes("antigravity") || k === "agy", species: "arch", role: "Systems Architect" },
+  { match: (k) => k === "omp" || k.includes("oh my pi"), species: "pi", role: "Pi Engineer" },
 ];
 export function agentOf(key) {
   const k = String(key ?? "").toLowerCase();

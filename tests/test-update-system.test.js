@@ -249,6 +249,7 @@ async function runTests() {
   assert.ok(statusSrc.includes("✨ New update: ${verText}"), "company-status must show '✨ New update: ${verText}' for normal type");
   assert.ok(statusSrc.includes("⚠️ Urgent update: ${verText}"), "company-status must show '⚠️ Urgent update: ${verText}' for urgent type");
   assert.ok(statusSrc.includes('run("company-agents.update")'), "update-status-pill must trigger company-agents.update on click");
+  assert.ok(statusSrc.includes('props: { changelog: true, update: true }'), "update-status-pill must fall back to the update dialog when company-agents is hidden");
   console.log("PASS: company-status displays update pill and invokes company-agents.update");
 
   // 5. Verify company-agents integration and direct update execution
@@ -258,7 +259,7 @@ async function runTests() {
   assert.ok(!agentsSrc.includes('Pixel HQ ${this.update.version} is out'), "company-agents office floor must not render intrusive banner");
   console.log("PASS: company-agents executes update directly without modal");
 
-  assert.ok(statusSrc.includes('run("company-agents.changelog")'));
+  assert.ok(statusSrc.includes('props: { changelog: true } })'), "changelog button must open the dialog itself (company-agents can be hidden)");
   assert.ok(agentsSrc.includes('if (props()?.changelog) return this.changelog(t)'));
   assert.match(agentsSrc, /openChangelog\(\) \{\s+openOverlay\(\{ mod: "company-agents", kind: "dialog", frame: "none", width: 0\.62, height: 0\.84, props: \{ changelog: true \}/);
   await testUpdateBehavior(agentsUpdaterSrc);

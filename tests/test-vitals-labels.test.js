@@ -18,6 +18,8 @@ async function runTests() {
   assert.strictEqual(speciesOf("opencode"), "penguin");
   assert.strictEqual(speciesOf("antigravity"), "arch");
   assert.strictEqual(speciesOf("agy"), "arch");
+  assert.strictEqual(speciesOf("omp"), "pi");
+  assert.strictEqual(agentOf("omp").role, "Pi Engineer");
   assert.strictEqual(speciesOf("something_else"), "sheep");
   console.log("PASS: speciesOf correctly maps agents to species (including antigravity & agy)");
 

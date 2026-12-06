@@ -30,12 +30,17 @@ echo "Herdr is running (PID: $HERDR_RUNNING). Executing live modal smoke tests..
 python3 - << 'EOF'
 import subprocess
 import time
-import os
-import sys
+import base64
+import io
 
 def run_ps(cmd):
-    full = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "{cmd}"'
-    return subprocess.run(full, shell=True, capture_output=True, text=True)
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'\n" + cmd],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "PowerShell command failed")
+    return result.stdout.strip()
 
 print("  1. Focusing Herdr window...")
 ps_focus = """
@@ -44,15 +49,17 @@ using System;
 using System.Runtime.InteropServices;
 public class WinUtil {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
 }
 "@
-$p = Get-Process -Name herdr,herdr-app -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($p) {
-    if ([WinUtil]::IsIconic($p.MainWindowHandle)) { [WinUtil]::ShowWindow($p.MainWindowHandle, 9); }
-    [WinUtil]::SetForegroundWindow($p.MainWindowHandle);
-}
+$p = Get-Process -Name herdr,herdr-app -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+if (-not $p) { throw "No Herdr window found" }
+if ([WinUtil]::IsIconic($p.MainWindowHandle)) { [void][WinUtil]::ShowWindow($p.MainWindowHandle, 9) }
+[void](New-Object -ComObject WScript.Shell).AppActivate($p.Id)
+[void][WinUtil]::SetForegroundWindow($p.MainWindowHandle)
+if ([WinUtil]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw "Herdr could not be focused" }
 """
 run_ps(ps_focus)
 time.sleep(0.3)
@@ -94,40 +101,34 @@ public class WinUtil {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 }
 "@
-$p = Get-Process -Name herdr,herdr-app -ErrorAction SilentlyContinue | Select-Object -First 1
+$p = Get-Process -Name herdr,herdr-app -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
 $rect = New-Object RECT
-[WinUtil]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
+if (-not [WinUtil]::GetWindowRect($p.MainWindowHandle, [ref]$rect)) { throw "Cannot locate the Herdr window" }
 $w = $rect.Right - $rect.Left
 $h = $rect.Bottom - $rect.Top
 $bmp = New-Object System.Drawing.Bitmap($w, $h)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
-$bmp.Save("C:\\Users\\ADMIN\\AppData\\Local\\Temp\\herdr_smoke_check.png", [System.Drawing.Imaging.ImageFormat]::Png)
+$buffer = New-Object System.IO.MemoryStream
+$bmp.Save($buffer, [System.Drawing.Imaging.ImageFormat]::Png)
+[Convert]::ToBase64String($buffer.ToArray())
+$buffer.Dispose()
 $g.Dispose()
 $bmp.Dispose()
 """
-run_ps(ps_snap)
-
-# Check image for GPUI crash banner (bright error red)
 try:
     from PIL import Image
     import numpy as np
-    snap_path = "/mnt/c/Users/ADMIN/AppData/Local/Temp/herdr_smoke_check.png"
-    if os.path.exists(snap_path):
-        im = Image.open(snap_path).convert("RGB")
-        arr = np.array(im)
-        # Red crash banner color in Catppuccin / GPUI error: #f38ba8 (243, 139, 168) or #e06c75 (224, 108, 117)
-        err_pixels = np.where((arr[:, :, 0] > 220) & (arr[:, :, 1] < 120) & (arr[:, :, 2] < 140))
-        # Large block of red indicates error overlay
-        if len(err_pixels[0]) > 800:
-            print("  ✗ Red crash banner detected in Herdr window!")
-            sys.exit(1)
-        else:
-            print("     ✓ No GPUI runtime error banner detected on screen.")
-except Exception as e:
-    print(f"     (Image check note: {e})")
-
-print("All live UI visual smoke tests PASSED!")
+except ImportError:
+    print("SKIP: Screenshot analysis requires Pillow and NumPy.")
+else:
+    screenshot = base64.b64decode(run_ps(ps_snap), validate=True)
+    with Image.open(io.BytesIO(screenshot)) as im:
+        arr = np.array(im.convert("RGB"))
+    err_pixels = (arr[:, :, 0] > 220) & (arr[:, :, 1] < 120) & (arr[:, :, 2] < 140)
+    if np.count_nonzero(err_pixels) > 800:
+        raise SystemExit("FAIL: Detected potential GPUI runtime error banner on screen!")
+    print("Live UI screenshot passed.")
 EOF
 
 echo "Live mod visual validation finished successfully!"

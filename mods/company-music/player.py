@@ -1,12 +1,17 @@
 import errno
+import gzip
 import os
+import re
 import sys
 import json
 import time
 import shutil
 import signal
 import socket
+import ssl
+import urllib.error
 import urllib.parse
+import urllib.request
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -38,12 +43,13 @@ def run_cmd(*args, **kwargs):
 def popen_cmd(*args, **kwargs):
     return subprocess.Popen(*args, **get_subprocess_kwargs(**kwargs))
 
-CACHE_DIR = os.environ.get("PIXEL_HQ_CACHE_DIR") or ("/mnt/c/Users/ADMIN/.cache/pixel-hq/music" if (sys.platform != "win32" and os.path.isdir("/mnt/c/Users/ADMIN")) else os.path.expanduser("~/.cache/pixel-hq/music"))
+CACHE_DIR = os.environ.get("PIXEL_HQ_CACHE_DIR") or os.path.expanduser("~/.cache/pixel-hq/music")
 STATE_FILE = os.path.join(CACHE_DIR, "state.json")
 QUEUE_FILE = os.path.join(CACHE_DIR, "queue.json")
 PREFETCH_PID_FILE = os.path.join(CACHE_DIR, "prefetch.pid")
 HISTORY_FILE = os.path.join(CACHE_DIR, "history.json")
 COOKIES_FILE = os.path.join(CACHE_DIR, "cookies.txt")
+SC_CLIENT_ID_FILE = os.path.join(CACHE_DIR, "sc_client_id.txt")
 LOG_FILE = os.path.join(CACHE_DIR, "player.log")
 
 def log_debug(msg):
@@ -56,13 +62,14 @@ def log_debug(msg):
         pass
 
 def set_cache_dir(new_dir):
-    global CACHE_DIR, STATE_FILE, QUEUE_FILE, PREFETCH_PID_FILE, HISTORY_FILE, COOKIES_FILE, LOG_FILE
+    global CACHE_DIR, STATE_FILE, QUEUE_FILE, PREFETCH_PID_FILE, HISTORY_FILE, COOKIES_FILE, SC_CLIENT_ID_FILE, LOG_FILE
     CACHE_DIR = new_dir
     STATE_FILE = os.path.join(CACHE_DIR, "state.json")
     QUEUE_FILE = os.path.join(CACHE_DIR, "queue.json")
     PREFETCH_PID_FILE = os.path.join(CACHE_DIR, "prefetch.pid")
     HISTORY_FILE = os.path.join(CACHE_DIR, "history.json")
     COOKIES_FILE = os.path.join(CACHE_DIR, "cookies.txt")
+    SC_CLIENT_ID_FILE = os.path.join(CACHE_DIR, "sc_client_id.txt")
     LOG_FILE = os.path.join(CACHE_DIR, "player.log")
 
 DEFAULT_VOLUME = 100
@@ -1477,11 +1484,400 @@ def cmd_check():
         "platform": sys.platform
     }
 
+def parse_search_duration(raw_duration):
+    if raw_duration is None or raw_duration == "" or raw_duration == "NA":
+        return 0
+    try:
+        val = int(float(raw_duration))
+        return val if val >= 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+def normalize_search_entry(entry, source):
+    if not isinstance(entry, dict):
+        return None
+    title = (entry.get("title") or "").strip()
+    if not title:
+        return None
+    entry_id = str(entry.get("id") or "").strip()
+    ie_key = str(entry.get("ie_key") or "").strip().lower()
+    raw_url = str(entry.get("url") or "").strip()
+    webpage_url = str(entry.get("webpage_url") or "").strip()
+
+    if source == "youtube":
+        if ie_key == "youtubetab":
+            return None
+        candidate = webpage_url or raw_url
+        low = candidate.lower()
+        if any(seg in low for seg in ("/channel/", "/@", "/user/", "/c/", "/playlist", "music.youtube.com/browse/")):
+            return None
+        if ("youtube.com/watch" in low and "v=" in low) or "youtu.be/" in low:
+            url = candidate
+        elif ie_key == "youtube" and entry_id:
+            url = f"https://www.youtube.com/watch?v={entry_id}"
+        else:
+            return None
+    else:
+        if ie_key in ("soundcloudplaylist", "soundcloudset"):
+            return None
+        url = webpage_url or raw_url
+        low = url.lower()
+        if not (low.startswith("http://") or low.startswith("https://")) or "/sets/" in low:
+            return None
+        if ie_key and ie_key != "soundcloud":
+            return None
+
+    uploader = str(entry.get("channel") or entry.get("uploader") or "").strip()
+    return {
+        "id": entry_id or url,
+        "title": title,
+        "url": url,
+        "duration": parse_search_duration(entry.get("duration")),
+        "isLive": entry.get("live_status") == "is_live",
+        "uploader": uploader,
+        "source": source,
+    }
+
+def parse_duration_text(txt):
+    if not txt:
+        return 0
+    parts = [p for p in str(txt).strip().split(":") if p.isdigit()]
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + int(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    return 0
+
+def certifi_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+def read_http_response(resp):
+    raw = resp.read()
+    if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", errors="replace")
+
+def fetch_http_text(url, data=None, headers=None, timeout=8):
+    req_headers = {
+        "User-Agent": USER_AGENT,
+        "Accept-Encoding": "gzip",
+    }
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return read_http_response(resp)
+    except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError):
+            ctx = certifi_ssl_context()
+            if ctx is not None:
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    return read_http_response(resp)
+        raise
+
+def extract_yt_runs_text(node):
+    if not isinstance(node, dict):
+        return ""
+    if "simpleText" in node:
+        return str(node.get("simpleText") or "")
+    runs = node.get("runs")
+    if isinstance(runs, list):
+        return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict))
+    return ""
+
+def search_youtube_fast(query, limit=8):
+    try:
+        payload = json.dumps({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "en",
+                    "gl": "US",
+                }
+            },
+            "query": query,
+            "params": "EgIQAQ==",
+        }).encode("utf-8")
+        raw = fetch_http_text(
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=8,
+        )
+        data = json.loads(raw)
+    except Exception as e:
+        log_debug(f"search_youtube_fast error: {e}")
+        return None, str(e)
+
+    if not isinstance(data, dict) or "contents" not in data:
+        return None, "Unexpected response"
+
+    sections = (
+        data.get("contents", {})
+        .get("twoColumnSearchResultsRenderer", {})
+        .get("primaryContents", {})
+        .get("sectionListRenderer", {})
+        .get("contents", [])
+    )
+    results = []
+    seen_urls = set()
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        items = sec.get("itemSectionRenderer", {}).get("contents", [])
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            vr = item.get("videoRenderer") or item.get("richItemRenderer", {}).get("content", {}).get("videoRenderer")
+            if not isinstance(vr, dict):
+                continue
+            vid = str(vr.get("videoId") or "").strip()
+            title = extract_yt_runs_text(vr.get("title")).strip()
+            if not vid or not title:
+                continue
+            url = f"https://www.youtube.com/watch?v={vid}"
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            dur_txt = extract_yt_runs_text(vr.get("lengthText")).strip()
+            badges = vr.get("badges") if isinstance(vr.get("badges"), list) else []
+            is_live = (not dur_txt) or any(
+                "LIVE" in str(b.get("metadataBadgeRenderer", {}).get("style") or "").upper()
+                for b in badges if isinstance(b, dict)
+            )
+            uploader = (
+                extract_yt_runs_text(vr.get("ownerText"))
+                or extract_yt_runs_text(vr.get("longBylineText"))
+            ).strip()
+            results.append({
+                "id": vid,
+                "title": title,
+                "url": url,
+                "duration": 0 if is_live else parse_duration_text(dur_txt),
+                "isLive": is_live,
+                "uploader": uploader,
+                "source": "youtube",
+            })
+            if len(results) >= limit:
+                return results, None
+    return results, None
+
+def read_sc_client_id():
+    try:
+        if os.path.isfile(SC_CLIENT_ID_FILE):
+            with open(SC_CLIENT_ID_FILE, "r", encoding="utf-8") as f:
+                cid = f.read().strip()
+            if re.fullmatch(r"[a-zA-Z0-9]{20,40}", cid):
+                return cid
+    except OSError:
+        pass
+    return None
+
+def write_sc_client_id(cid):
+    ensure_cache_dir()
+    tmp_file = f"{SC_CLIENT_ID_FILE}.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(fd, "w", encoding="utf-8") as f:
+            f.write(cid)
+        os.replace(tmp_file, SC_CLIENT_ID_FILE)
+        if sys.platform != "win32":
+            try:
+                os.chmod(SC_CLIENT_ID_FILE, 0o600)
+            except OSError:
+                pass
+    except OSError:
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+
+def fetch_sc_client_id():
+    html = fetch_http_text("https://soundcloud.com", timeout=8)
+    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+    for script_url in reversed(scripts[-6:]):
+        js_text = fetch_http_text(script_url, timeout=8)
+        match = re.search(r'client_id\s*:\s*"([a-zA-Z0-9]{20,40})"', js_text)
+        if match:
+            cid = match.group(1)
+            write_sc_client_id(cid)
+            return cid
+    return None
+
+def search_soundcloud_fast(query, limit=8):
+    try:
+        client_id = read_sc_client_id() or fetch_sc_client_id()
+    except Exception as e:
+        log_debug(f"sc client_id error: {e}")
+        return None, str(e)
+    if not client_id:
+        return None, "Unavailable"
+
+    encoded_q = urllib.parse.quote(query)
+    raw = None
+    for attempt in range(2):
+        api_url = f"https://api-v2.soundcloud.com/search/tracks?q={encoded_q}&client_id={client_id}&limit={min(20, limit + 4)}"
+        try:
+            raw = fetch_http_text(api_url, timeout=8)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403) and attempt == 0:
+                try:
+                    client_id = fetch_sc_client_id()
+                    if client_id:
+                        continue
+                except Exception as refresh_err:
+                    return None, str(refresh_err)
+            log_debug(f"search_soundcloud_fast http error: {e}")
+            return None, str(e)
+        except Exception as e:
+            log_debug(f"search_soundcloud_fast error: {e}")
+            return None, str(e)
+
+    if not raw:
+        return None, "Empty response"
+
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        return None, str(e)
+
+    results = []
+    seen_urls = set()
+    for item in data.get("collection") or []:
+        if not isinstance(item, dict) or item.get("policy") == "BLOCK":
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("permalink_url") or "").strip()
+        if not title or not (url.startswith("http://") or url.startswith("https://")) or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        dur_ms = item.get("duration")
+        duration = int(float(dur_ms) // 1000) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else 0
+        user_obj = item.get("user") if isinstance(item.get("user"), dict) else {}
+        uploader = str(user_obj.get("username") or "").strip()
+        results.append({
+            "id": str(item.get("id") or url),
+            "title": title,
+            "url": url,
+            "duration": duration,
+            "isLive": False,
+            "uploader": uploader,
+            "source": "soundcloud",
+        })
+        if len(results) >= limit:
+            break
+    return results, None
+
+def search_tracks_ytdlp(query, source="youtube", limit=8):
+    yt_dlp = find_ytdlp_bin()
+    if not yt_dlp:
+        return [], "Music search needs yt-dlp. Click Install to continue."
+
+    cmd = yt_dlp if isinstance(yt_dlp, list) else [yt_dlp]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    extra_args = []
+    if os.path.isfile(COOKIES_FILE):
+        extra_args.extend(["--cookies", COOKIES_FILE])
+
+    fetch_limit = min(max(limit + 4, 10), 16)
+    prefix = "scsearch" if source == "soundcloud" else "ytsearch"
+    target = f"{prefix}{fetch_limit}:{query}"
+
+    try:
+        r = run_cmd(
+            [*cmd, "--encoding", "utf-8", "--no-warnings", "--flat-playlist", "--dump-single-json", *extra_args, target],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=18,
+        )
+    except subprocess.TimeoutExpired:
+        log_debug(f"cmd_search timeout for source={source}")
+        return [], "Search timed out. Please try again."
+    except Exception as e:
+        log_debug(f"cmd_search exception: {e}")
+        return [], "Could not search right now. Please try again."
+
+    if r.returncode == 0:
+        if not (r.stdout and r.stdout.strip()):
+            return [], None
+        try:
+            payload = json.loads(r.stdout)
+        except ValueError as e:
+            log_debug(f"cmd_search json parse error: {e}")
+            return [], "Could not read search results. Please try again."
+        raw_entries = payload.get("entries") or []
+        results = []
+        seen_urls = set()
+        for entry in raw_entries:
+            item = normalize_search_entry(entry, source)
+            if not item or item["url"] in seen_urls:
+                continue
+            seen_urls.add(item["url"])
+            results.append(item)
+            if len(results) >= limit:
+                break
+        return results, None
+
+    err_msg = r.stderr.strip() if r.stderr else ""
+    if "Sign in to confirm you're not a bot" in err_msg or "Sign in to confirm you’re not a bot" in err_msg:
+        log_debug(f"cmd_search bot_check: {err_msg}")
+        return [], "YouTube temporarily limited requests. Try SoundCloud or wait a moment."
+    log_debug(f"cmd_search error: returncode={r.returncode}, stderr={err_msg}")
+    return [], "Could not search right now. Please try again."
+
+def search_tracks(query, source="youtube", limit=8):
+    if source == "soundcloud":
+        results, err = search_soundcloud_fast(query, limit)
+    else:
+        results, err = search_youtube_fast(query, limit)
+    if err is None and results is not None:
+        return results, None
+    return search_tracks_ytdlp(query, source, limit)
+
+def cmd_search(raw_query, raw_source="youtube", raw_limit=8):
+    if not isinstance(raw_query, str):
+        return {"status": "error", "error": "Enter a song name or artist to search.", "results": []}
+    clean_query = raw_query
+    for ch in ("\r", "\n", "\0", "\t"):
+        clean_query = clean_query.replace(ch, " ")
+    clean_query = clean_query.strip()[:200].strip()
+    if not clean_query:
+        return {"status": "error", "error": "Enter a song name or artist to search.", "results": []}
+
+    source = "soundcloud" if isinstance(raw_source, str) and raw_source.strip().lower() == "soundcloud" else "youtube"
+    try:
+        limit = max(1, min(15, int(raw_limit)))
+    except (TypeError, ValueError):
+        limit = 8
+
+    results, err = search_tracks(clean_query, source, limit)
+    if err:
+        return {"status": "error", "error": err, "query": clean_query, "source": source, "results": []}
+    return {"status": "ok", "query": clean_query, "source": source, "results": results}
+
 def run_action(action):
     if action == "play":
         url = sys.argv[2] if len(sys.argv) > 2 else ""
         preset = sys.argv[3] if len(sys.argv) > 3 else None
         out = cmd_play(url, preset)
+    elif action == "search":
+        query = sys.argv[2] if len(sys.argv) > 2 else ""
+        source = sys.argv[3] if len(sys.argv) > 3 else "youtube"
+        limit = sys.argv[4] if len(sys.argv) > 4 else 8
+        out = cmd_search(query, source, limit)
     elif action == "prefetch":
         out = cmd_prefetch()
     elif action == "pause":
