@@ -22,9 +22,9 @@ Accent and status colors, the office scene's own colors and the pets are current
 | canvas | `#11111b` | `#000000` | `#000000` | `#000003` |
 | chrome | `#181825` | `#0a0a0a` | `#000000` | `#08080d` |
 | background (terminal) | `#1e1e2e` | `#0e0e0e` | `#000000` | `#0c0c12` |
-| surface | `#262637` | `#151515` | `#0d0d0d` | `#13131b` |
-| raised | `#313244` | `#1e1e1e` | `#181818` | `#1b1b25` |
-| border | `#45475a` | `#2c2c2c` | `#262626` | `#2a2a36` |
+| surface | `#262637` | `#151515` | `#161616` | `#13131b` |
+| raised | `#313244` | `#1e1e1e` | `#1c1c1c` | `#1b1b25` |
+| border | `#45475a` | `#2c2c2c` | `#2e2e2e` | `#2a2a36` |
 
 **Color groups.** Art with too many shades for one slot each (the office scene and floor tiles) is a group in
 `palettes.json`: a list of upstream's colors by role, the files it applies to, and per preset a saturation and
@@ -41,7 +41,8 @@ scripts/install-local.sh --palette oled    # or tinted, catppuccin
 
 The installer backs up the current install, recolors a staged copy, mirrors it into `~/.config/herdr-app/`
 and runs `herdr-app check` on every mod. Herdr picks the change up live; if it does not, quit and reopen it
-once. OLED repeats `#000000`, so it can be installed but never used as `--from`.
+once. OLED repeats `#000000`, so it can be installed but never used as `--from`. Its `surface` is lifted so
+the tab and status bar shadows still show on black; boxes whose shadow is the canvas shade stay flat.
 
 ### Backups and restoring
 
