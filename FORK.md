@@ -103,9 +103,7 @@ so reusing upstream's number after a merge does not collide inside this repo.
 
 ## Known upstream test failures
 
-These fail on untouched upstream code on macOS, not because of the fork:
+`tests/test-music-player.test.py` test 4 (strict PID check) fails on untouched upstream code on macOS, but not
+because of the fork: it treats `sleep 10 ffplay mpv` as a player.
 
-- `tests/test-music-player.test.py` test 4 (strict PID check) treats `sleep 10 ffplay mpv` as a player.
-- `tests/test-live-e2e.test.sh` expects the live Codex model to be `gpt-6-luna` or `gpt-5.4`.
-
-`run-all.sh` stops at the first failure, so run the suites after the music player test by hand until these are fixed.
+`run-all.sh` stops at the first failure, so run the suites after the music player test by hand until this is fixed.
